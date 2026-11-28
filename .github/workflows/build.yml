@@ -22,12 +22,8 @@ jobs:
           java-version: 17
           cache: gradle
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 35
-          ndk-version: r26d
-          build-tools-version: 34.0.0
+      - name: Aceitar licenças Android SDK
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
       - name: Setup Gradle Wrapper 8.5
         run: gradle wrapper --gradle-version 8.5 && chmod +x ./gradlew
