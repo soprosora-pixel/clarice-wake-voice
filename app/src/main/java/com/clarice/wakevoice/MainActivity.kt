@@ -30,9 +30,7 @@ class MainActivity : AppCompatActivity() {
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                WakeWordService.ACTION_TRANSCRIPT -> {
-                    refreshTranscriptLog()
-                }
+                WakeWordService.ACTION_TRANSCRIPT -> refreshTranscriptLog()
                 WakeWordService.ACTION_STATUS -> {
                     val msg = intent.getStringExtra(WakeWordService.EXTRA_STATUS_MSG)
                     val running = intent.getBooleanExtra(WakeWordService.EXTRA_IS_RUNNING, WakeWordService.isServiceRunning)
@@ -58,6 +56,12 @@ class MainActivity : AppCompatActivity() {
             requestPermissionsAndStart()
         }
         binding.btnStop.setOnClickListener { stopWakeService() }
+        binding.btnMuteSpeech.setOnClickListener {
+            val intent = Intent(this, WakeWordService::class.java).apply {
+                action = WakeWordService.ACTION_STOP_SPEAKING
+            }
+            startService(intent)
+        }
         binding.btnClearLog.setOnClickListener {
             WakeWordService.clearTranscriptHistory(this)
             refreshTranscriptLog()
@@ -183,7 +187,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshTranscriptLog() {
         val history = WakeWordService.getTranscriptHistory(this)
         binding.tvTranscript.text = history.ifBlank {
-            "Nenhuma transcrição ainda. Toque em 'Iniciar Escuta' e fale perto do microfone."
+            "Nenhuma interação ainda. Toque em 'Iniciar Escuta' e diga 'Oi Clarice'."
         }
         binding.scrollTranscript.post {
             binding.scrollTranscript.fullScroll(android.view.View.FOCUS_DOWN)
@@ -196,11 +200,12 @@ class MainActivity : AppCompatActivity() {
     ) {
         val running = runningOverride ?: WakeWordService.isServiceRunning
         binding.tvStatus.text = statusOverride ?: if (running) {
-            "🟢 Ouvindo PCM 16kHz mono…"
+            "🎙️ Aguardando \"Oi Clarice\"…"
         } else {
             "🔴 Parado"
         }
         binding.btnStart.isEnabled = !running
         binding.btnStop.isEnabled = running
+        binding.btnMuteSpeech.isEnabled = running
     }
 }

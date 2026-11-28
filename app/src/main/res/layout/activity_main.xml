@@ -19,14 +19,14 @@
         android:id="@+id/tvStatus"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:textSize="17sp"
+        android:textSize="16sp"
         android:textStyle="bold"
         android:gravity="center"
         android:text="@string/status_stopped"
         app:layout_constraintTop_toBottomOf="@id/toolbar"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginTop="12dp"/>
+        android:layout_marginTop="10dp"/>
 
     <com.google.android.material.textfield.TextInputLayout
         android:id="@+id/tilEndpoint"
@@ -36,7 +36,7 @@
         app:layout_constraintTop_toBottomOf="@id/tvStatus"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginTop="16dp">
+        android:layout_marginTop="14dp">
 
         <com.google.android.material.textfield.TextInputEditText
             android:id="@+id/etEndpointUrl"
@@ -89,21 +89,30 @@
 
     <LinearLayout
         android:id="@+id/rowControls"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center"
         app:layout_constraintTop_toBottomOf="@id/rowHealth"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginTop="16dp">
+        android:layout_marginTop="14dp">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnStart"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/btn_start"
-            android:layout_marginEnd="14dp"/>
+            android:layout_marginEnd="8dp"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMuteSpeech"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Calar"
+            android:enabled="false"
+            android:layout_marginEnd="8dp"/>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnStop"
@@ -123,13 +132,13 @@
         app:layout_constraintTop_toBottomOf="@id/rowControls"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginTop="18dp">
+        android:layout_marginTop="16dp">
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Transcrições (Whisper.cpp)"
+            android:text="Conversa com a Clarice"
             android:textStyle="bold"
             android:textSize="14sp"/>
 
@@ -159,7 +168,7 @@
             android:layout_height="wrap_content"
             android:textSize="14sp"
             android:lineSpacingExtra="4dp"
-            android:text="Nenhuma transcrição ainda."/>
+            android:text="Nenhuma interação ainda."/>
     </ScrollView>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
