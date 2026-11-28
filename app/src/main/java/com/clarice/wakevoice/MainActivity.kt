@@ -1,13 +1,17 @@
 package com.clarice.wakevoice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -53,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnSaveTest.setOnClickListener { saveAndTestEndpoint() }
         binding.btnStart.setOnClickListener {
             saveEndpointQuietly()
+            requestBatteryExemptionIfNeeded()
             requestPermissionsAndStart()
         }
         binding.btnStop.setOnClickListener { stopWakeService() }
@@ -70,6 +75,10 @@ class MainActivity : AppCompatActivity() {
         updateUI()
         refreshTranscriptLog()
         probeServerHealth(currentUrl)
+
+        if (intent?.getBooleanExtra("auto_start_wake", false) == true && !WakeWordService.isServiceRunning) {
+            requestPermissionsAndStart()
+        }
     }
 
     override fun onStart() {
@@ -94,6 +103,21 @@ class MainActivity : AppCompatActivity() {
         } catch (_: IllegalArgumentException) {}
     }
 
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryExemptionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                    val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(i)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun saveEndpointQuietly(): String {
         val raw = binding.etEndpointUrl.text?.toString().orEmpty()
         val normalized = WakeWordService.setEndpointUrl(this, raw)
@@ -116,14 +140,13 @@ class MainActivity : AppCompatActivity() {
                 val req = Request.Builder().url(healthUrl).get().build()
                 healthClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    val ok = resp.isSuccessful && try {
-                        JSONObject(body).optBoolean("ok", false)
-                    } catch (_: Exception) {
-                        false
-                    }
+                    val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                    val ok = resp.isSuccessful && json.optBoolean("ok", false)
+                    val prov = json.optString("provider", "freellmapi")
+                    val modeText = if (prov == "clarice") "Clarice completa (AGY)" else "Clarice Free LLM API"
                     runOnUiThread {
                         binding.tvConnectionStatus.text = if (ok) {
-                            "🟢 Whisper FastAPI online ($healthUrl)"
+                            "🟢 Online ($modeText)"
                         } else {
                             "⚠️ Resposta HTTP ${resp.code} em $healthUrl"
                         }
@@ -187,7 +210,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshTranscriptLog() {
         val history = WakeWordService.getTranscriptHistory(this)
         binding.tvTranscript.text = history.ifBlank {
-            "Nenhuma interação ainda. Toque em 'Iniciar Escuta' e diga 'Oi Clarice'."
+            "Nenhuma interação ainda. Toque em 'Iniciar Escuta' e diga 'Oi, Clarice'."
         }
         binding.scrollTranscript.post {
             binding.scrollTranscript.fullScroll(android.view.View.FOCUS_DOWN)
@@ -200,7 +223,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         val running = runningOverride ?: WakeWordService.isServiceRunning
         binding.tvStatus.text = statusOverride ?: if (running) {
-            "🎙️ Aguardando \"Oi Clarice\"…"
+            if (WakeWordService.isSessionActive) "💬 Sessão ativa — pode falar…" else "🎙️ Aguardando \"Oi, Clarice\"…"
         } else {
             "🔴 Parado"
         }
