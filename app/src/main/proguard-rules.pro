@@ -1,0 +1,3 @@
+-keep class com.clarice.wakevoice.WakeWordService { *; }
+-keep class com.clarice.wakevoice.BootReceiver { *; }
+-keep class com.clarice.wakevoice.MainActivity { *; }

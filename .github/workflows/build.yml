@@ -3,7 +3,7 @@ name: Build APK
 on:
   push:
     branches: [ main ]
-  workflow_dispatch:   # permite rodar manualmente na aba Actions
+  workflow_dispatch:
 
 jobs:
   build:
@@ -29,17 +29,8 @@ jobs:
           ndk-version: r26d
           build-tools-version: 34.0.0
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
-
-      - name: Dá permissão no gradlew
-        run: chmod +x ./gradlew
+      - name: Setup Gradle Wrapper 8.5
+        run: gradle wrapper --gradle-version 8.5 && chmod +x ./gradlew
 
       - name: Build Debug APK (módulo app)
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
