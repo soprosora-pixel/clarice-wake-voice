@@ -82,15 +82,15 @@ class WakeWordService : Service() {
         private const val MAX_LOG_LINES = 60
 
         private val WAKE_GREETING_REGEX = Regex(
-            """^(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô]|fala|hoje|o\s+)?\s*[,]?\s*(?:re)?(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
+            """^(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô]|fala|hoje|o\s+)?\s*[,]?\s*(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
             RegexOption.IGNORE_CASE
         )
         private val WAKE_NAME_CMD_REGEX = Regex(
-            """^(?:re)?(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]+(.+)$""",
+            """^(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]+(.+)$""",
             RegexOption.IGNORE_CASE
         )
         private val WAKE_ANYWHERE_REGEX = Regex(
-            """\b(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô])\s*[,]?\s*(?:re)?(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
+            """\b(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô])\s*[,]?\s*(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
             RegexOption.IGNORE_CASE
         )
         private val STOP_SPEAKING_REGEX = Regex(
