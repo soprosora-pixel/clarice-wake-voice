@@ -70,9 +70,9 @@ class WakeWordService : Service() {
 
         const val SAMPLE_RATE = 16000
         private const val FRAME_MS = 100
-        private const val PRE_ROLL_FRAMES = 3
-        private const val SILENCE_END_FRAMES = 4
-        private const val MIN_SPEECH_FRAMES = 3
+        private const val PRE_ROLL_FRAMES = 5
+        private const val SILENCE_END_FRAMES = 7
+        private const val MIN_SPEECH_FRAMES = 2
         private const val MAX_UTTERANCE_FRAMES = 65
         private const val MAX_BARGE_FRAMES = 25
         private const val BARGE_SILENCE_END_FRAMES = 3
@@ -82,15 +82,15 @@ class WakeWordService : Service() {
         private const val MAX_LOG_LINES = 60
 
         private val WAKE_GREETING_REGEX = Regex(
-            """^(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô]|fala)\s*[,]?\s*(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice)\b[,.:;!?\s]*(.*)$""",
+            """^(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô]|fala|o\s+)?\s*[,]?\s*(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
             RegexOption.IGNORE_CASE
         )
         private val WAKE_NAME_CMD_REGEX = Regex(
-            """^(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice)\b[,.:;!?\s]+(.+)$""",
+            """^(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]+(.+)$""",
             RegexOption.IGNORE_CASE
         )
         private val WAKE_ANYWHERE_REGEX = Regex(
-            """\b(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô])\s*[,]?\s*(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice)\b[,.:;!?\s]*(.*)$""",
+            """\b(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô])\s*[,]?\s*(clari(?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
             RegexOption.IGNORE_CASE
         )
         private val STOP_SPEAKING_REGEX = Regex(
@@ -336,8 +336,8 @@ class WakeWordService : Service() {
         val frameShorts = SAMPLE_RATE * FRAME_MS / 1000
         val recordBufBytes = minBuf.coerceAtLeast(frameShorts * 2 * 4)
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
+        var recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -345,18 +345,22 @@ class WakeWordService : Service() {
         )
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
+            recorder = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                recordBufBytes
+            )
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
             return null
         }
 
         try {
-            if (AcousticEchoCanceler.isAvailable()) {
-                aecEffect = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
-            }
             if (AutomaticGainControl.isAvailable()) {
                 agcEffect = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
-            }
-            if (NoiseSuppressor.isAvailable()) {
-                nsEffect = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }
         } catch (_: Exception) {}
 
@@ -444,7 +448,7 @@ class WakeWordService : Service() {
         var bargeTotalFrames = 0
         var speakingRmsFloor = 180.0
 
-        var noiseFloorRms = 45.0
+        var noiseFloorRms = 22.0
         var lastMeterMs = 0L
         var consecutiveErrors = 0
 
@@ -550,11 +554,11 @@ class WakeWordService : Service() {
                 bargeTotalFrames = 0
             }
 
-            val threshold = max(72.0, noiseFloorRms * 2.35)
+            val threshold = max(32.0, noiseFloorRms * 1.65 + 12.0)
             val isVoice = rms >= threshold
 
             if (!inSpeech && !isVoice) {
-                noiseFloorRms = (noiseFloorRms * 0.92 + rms * 0.08).coerceIn(22.0, 180.0)
+                noiseFloorRms = (noiseFloorRms * 0.92 + rms * 0.08).coerceIn(8.0, 95.0)
             }
 
             if (now - lastMeterMs >= 700L && !inSpeech) {
@@ -697,6 +701,7 @@ class WakeWordService : Service() {
 
         val inActiveSession = isSessionActive && System.currentTimeMillis() < commandWindowUntilMs
         if (wakeKind == WakeKind.NONE && !inActiveSession) {
+            broadcastStatus("🎤 Ouvi: \"${text.take(40)}\" (diga \"Oi, Clarice\")", running = true)
             return
         }
 
