@@ -82,7 +82,7 @@ class WakeWordService : Service() {
         private const val MAX_LOG_LINES = 60
 
         private val WAKE_GREETING_REGEX = Regex(
-            """^(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô]|fala|hoje|o\s+)?\s*[,]?\s*(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
+            """^(?:oi[te]?|oie|ei|ol[aá]|ok|hey|al[oô]|fala|hoje|o\s+)?\s*[,]?\s*(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
             RegexOption.IGNORE_CASE
         )
         private val WAKE_NAME_CMD_REGEX = Regex(
@@ -90,7 +90,7 @@ class WakeWordService : Service() {
             RegexOption.IGNORE_CASE
         )
         private val WAKE_ANYWHERE_REGEX = Regex(
-            """\b(?:oi[te]?|ei|ol[aá]|ok|hey|al[oô])\s*[,]?\s*(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
+            """\b(?:oi[te]?|oie|ei|ol[aá]|ok|hey|al[oô])\s*[,]?\s*(?:re)?(clar[ií](?:c[ea]|ss[ea]|s[ei]|s)|clarece|clari|lice|lariss[ae])\b[,.:;!?\s]*(.*)$""",
             RegexOption.IGNORE_CASE
         )
         private val STOP_SPEAKING_REGEX = Regex(
@@ -196,8 +196,7 @@ class WakeWordService : Service() {
     private var commandWindowUntilMs = 0L
     @Volatile
     private var openCommandWindowAfterSpeech = false
-    @Volatile
-    private var speechSeq = 0L
+    private val speechSeq = AtomicLong(0L)
     @Volatile
     private var lastWakeLockRenewMs = 0L
 
@@ -264,7 +263,7 @@ class WakeWordService : Service() {
     }
 
     private fun onPlaybackFinished(utteranceId: String?) {
-        val currentTag = "clarice_${speechSeq}"
+        val currentTag = "clarice_${speechSeq.get()}"
         if (utteranceId == null || utteranceId == currentTag) {
             speakCooldownUntilMs = System.currentTimeMillis() + POST_SPEECH_COOLDOWN_MS
             isSpeaking = false
@@ -286,12 +285,39 @@ class WakeWordService : Service() {
         }
     }
 
+    private fun ensureForegroundStarted(contentText: String): Boolean {
+        val notification = buildNotification(contentText)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            isServiceRunning = false
+            broadcastStatus("Falha ao iniciar serviço de microfone: ${e.message}", running = false)
+            stopSelf()
+            false
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_SPEAKING) {
             stopPlayback(silent = false)
+            if (!isRecording) {
+                ensureForegroundStarted("Clarice Wake Voice")
+                stopSelf()
+                return START_NOT_STICKY
+            }
             return START_STICKY
         }
         if (intent?.action == ACTION_END_SESSION) {
+            if (!isRecording) {
+                ensureForegroundStarted("Clarice Wake Voice")
+                stopSelf()
+                return START_NOT_STICKY
+            }
             endConversationSession(announce = true)
             return START_STICKY
         }
@@ -308,17 +334,7 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildNotification("Aguardando \"Oi, Clarice\"…")
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        } catch (e: Exception) {
-            isServiceRunning = false
-            broadcastStatus("Falha ao iniciar serviço de microfone: ${e.message}", running = false)
-            stopSelf()
+        if (!ensureForegroundStarted("Aguardando \"Oi, Clarice\"…")) {
             return START_NOT_STICKY
         }
 
@@ -359,8 +375,18 @@ class WakeWordService : Service() {
         }
 
         try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                aecEffect = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+        } catch (_: Exception) {}
+        try {
             if (AutomaticGainControl.isAvailable()) {
                 agcEffect = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+        } catch (_: Exception) {}
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                nsEffect = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }
         } catch (_: Exception) {}
 
@@ -451,6 +477,7 @@ class WakeWordService : Service() {
         var noiseFloorRms = 22.0
         var lastMeterMs = 0L
         var consecutiveErrors = 0
+        var recoveryFailures = 0
 
         while (isRecording && !Thread.currentThread().isInterrupted) {
             ensureWakeLockHeld()
@@ -460,7 +487,17 @@ class WakeWordService : Service() {
                 if (consecutiveErrors >= 15) {
                     consecutiveErrors = 0
                     if (!attemptAudioRecordRecovery()) {
+                        recoveryFailures += 1
+                        if (recoveryFailures >= 3) {
+                            isRecording = false
+                            isServiceRunning = false
+                            broadcastStatus("⚠️ Microfone indisponível — toque em Iniciar Escuta", running = false)
+                            stopSelf()
+                            break
+                        }
                         try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
+                    } else {
+                        recoveryFailures = 0
                     }
                 } else {
                     try { Thread.sleep(50L) } catch (_: InterruptedException) { break }
@@ -468,6 +505,7 @@ class WakeWordService : Service() {
                 continue
             }
             consecutiveErrors = 0
+            recoveryFailures = 0
 
             val now = System.currentTimeMillis()
             if (isSessionActive && !isSpeaking && commandWindowUntilMs > 0L && now >= commandWindowUntilMs) {
@@ -816,6 +854,7 @@ class WakeWordService : Service() {
                 val url = json.optString("url", "")
                 val launchedByServer = json.optBoolean("launched_by_server", false)
                 val audioBase64 = json.optString("audio_base64", "")
+                val mimeType = json.optString("mime_type", "")
                 val providerLabel = json.optString("provider_label", "")
 
                 conversationHistory.add("user" to commandText)
@@ -835,6 +874,7 @@ class WakeWordService : Service() {
                 speakReplyAsync(
                     text = reply,
                     audioBase64 = audioBase64,
+                    mimeType = mimeType,
                     gen = gen,
                     openWindowAfter = sessionActiveFromServer
                 )
@@ -888,25 +928,41 @@ class WakeWordService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun speakReplyAsync(text: String, audioBase64: String, gen: Long, openWindowAfter: Boolean) {
+    private fun speakReplyAsync(
+        text: String,
+        audioBase64: String,
+        gen: Long,
+        openWindowAfter: Boolean,
+        mimeType: String = "",
+    ) {
         if (gen != activeGeneration.get()) return
         if (audioBase64.isNotBlank()) {
-            val started = playBase64AudioAsync(audioBase64, text, gen, openWindowAfter)
+            val started = playBase64AudioAsync(audioBase64, mimeType, text, gen, openWindowAfter)
             if (started) return
         }
         speakLocalTtsAsync(text, gen = gen, openWindowAfter = openWindowAfter)
     }
 
-    private fun playBase64AudioAsync(audioBase64: String, fallbackText: String, gen: Long, openWindowAfter: Boolean): Boolean {
+    private fun playBase64AudioAsync(
+        audioBase64: String,
+        mimeType: String,
+        fallbackText: String,
+        gen: Long,
+        openWindowAfter: Boolean,
+    ): Boolean {
         if (gen != activeGeneration.get()) return false
         return try {
             val bytes = Base64.decode(audioBase64, Base64.DEFAULT)
             if (bytes.size < 128) return false
-            val tmpFile = File.createTempFile("clarice_v2_", ".mp3", cacheDir)
+            val isWav = mimeType.contains("wav", ignoreCase = true) ||
+                (bytes.size >= 4 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+                    bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte())
+            val suffix = if (isWav) ".wav" else ".mp3"
+            val tmpFile = File.createTempFile("clarice_v2_", suffix, cacheDir)
             tmpFile.writeBytes(bytes)
 
-            speechSeq += 1
-            val currentTag = "clarice_${speechSeq}"
+            val seq = speechSeq.incrementAndGet()
+            val currentTag = "clarice_${seq}"
             openCommandWindowAfterSpeech = openWindowAfter
             isSpeaking = true
             broadcastStatus("🔊 Clarice (Voz V2) falando…", running = true)
@@ -967,8 +1023,8 @@ class WakeWordService : Service() {
             return
         }
 
-        speechSeq += 1
-        val uttId = "clarice_$speechSeq"
+        val seq = speechSeq.incrementAndGet()
+        val uttId = "clarice_$seq"
         openCommandWindowAfterSpeech = openWindowAfter
         isSpeaking = true
         broadcastStatus("🔊 Clarice falando… (diga \"cala a boca\" para parar)", running = true)
@@ -990,7 +1046,7 @@ class WakeWordService : Service() {
 
     fun stopPlayback(silent: Boolean = true) {
         activeGeneration.incrementAndGet()
-        speechSeq += 1
+        speechSeq.incrementAndGet()
         openCommandWindowAfterSpeech = false
 
         try {

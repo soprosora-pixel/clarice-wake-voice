@@ -62,6 +62,10 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnStop.setOnClickListener { stopWakeService() }
         binding.btnMuteSpeech.setOnClickListener {
+            if (!WakeWordService.isServiceRunning) {
+                updateUI(runningOverride = false)
+                return@setOnClickListener
+            }
             val intent = Intent(this, WakeWordService::class.java).apply {
                 action = WakeWordService.ACTION_STOP_SPEAKING
             }
@@ -143,7 +147,19 @@ class MainActivity : AppCompatActivity() {
                     val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
                     val ok = resp.isSuccessful && json.optBoolean("ok", false)
                     val prov = json.optString("provider", "freellmapi")
-                    val modeText = if (prov == "clarice") "Clarice completa (AGY)" else "Clarice Free LLM API"
+                    val provLabel = json.optString("provider_label", "")
+                    val modeText = if (provLabel.isNotBlank()) {
+                        provLabel
+                    } else {
+                        when (prov) {
+                            "agy2" -> "AGY 2"
+                            "clarice", "agy" -> "Clarice completa (AGY)"
+                            "clarice_agente" -> "Clarice Agente"
+                            "gemini" -> "Gemini"
+                            "clarice_padrao" -> "Clarice Padrão"
+                            else -> "Clarice Free LLM API"
+                        }
+                    }
                     runOnUiThread {
                         binding.tvConnectionStatus.text = if (ok) {
                             "🟢 Online ($modeText)"
