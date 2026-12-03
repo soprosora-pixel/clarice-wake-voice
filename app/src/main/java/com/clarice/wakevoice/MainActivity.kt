@@ -12,6 +12,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +25,10 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private val AGENT_IDS = listOf("clarice_agente", "clarice_padrao", "agy", "agy2")
+    }
 
     private lateinit var binding: ActivityMainBinding
     private val PERM_REQUEST_CODE = 101
@@ -53,6 +60,33 @@ class MainActivity : AppCompatActivity() {
 
         val currentUrl = WakeWordService.getEndpointUrl(this)
         binding.etEndpointUrl.setText(currentUrl)
+
+        val agentLabels = listOf(
+            "Clarice Agente (Grátis • Padrão)",
+            "Clarice Padrão (Grátis)",
+            "AGY (Usa créditos)",
+            "AGY 2 (Usa créditos)"
+        )
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, agentLabels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerAgent.adapter = adapter
+        val savedProv = WakeWordService.getSelectedProvider(this)
+        val initialIdx = AGENT_IDS.indexOf(savedProv).let { if (it >= 0) it else 0 }
+        binding.spinnerAgent.setSelection(initialIdx, false)
+        binding.spinnerAgent.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val chosen = AGENT_IDS.getOrElse(position) { "clarice_agente" }
+                WakeWordService.setSelectedProvider(this@MainActivity, chosen)
+                probeServerHealth(WakeWordService.getEndpointUrl(this@MainActivity))
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.switchAudioBoost.isChecked = WakeWordService.isAudioBoostEnabled(this)
+        binding.switchAudioBoost.setOnCheckedChangeListener { _, isChecked ->
+            WakeWordService.setAudioBoostEnabled(this, isChecked)
+        }
 
         binding.btnSaveTest.setOnClickListener { saveAndTestEndpoint() }
         binding.btnStart.setOnClickListener {
@@ -96,8 +130,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncAgentSelection()
+        binding.switchAudioBoost.isChecked = WakeWordService.isAudioBoostEnabled(this)
         updateUI()
         refreshTranscriptLog()
+    }
+
+    private fun syncAgentSelection() {
+        val idx = AGENT_IDS.indexOf(WakeWordService.getSelectedProvider(this)).let { if (it >= 0) it else 0 }
+        if (binding.spinnerAgent.selectedItemPosition != idx) {
+            binding.spinnerAgent.setSelection(idx, false)
+        }
     }
 
     override fun onStop() {
@@ -146,23 +189,12 @@ class MainActivity : AppCompatActivity() {
                     val body = resp.body?.string().orEmpty()
                     val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
                     val ok = resp.isSuccessful && json.optBoolean("ok", false)
-                    val prov = json.optString("provider", "freellmapi")
-                    val provLabel = json.optString("provider_label", "")
-                    val modeText = if (provLabel.isNotBlank()) {
-                        provLabel
-                    } else {
-                        when (prov) {
-                            "agy2" -> "AGY 2"
-                            "clarice", "agy" -> "Clarice completa (AGY)"
-                            "clarice_agente" -> "Clarice Agente"
-                            "gemini" -> "Gemini"
-                            "clarice_padrao" -> "Clarice Padrão"
-                            else -> "Clarice Free LLM API"
-                        }
-                    }
+                    val appAgentLabel = WakeWordService.getProviderDisplayName(
+                        WakeWordService.getSelectedProvider(this)
+                    )
                     runOnUiThread {
                         binding.tvConnectionStatus.text = if (ok) {
-                            "🟢 Online ($modeText)"
+                            "🟢 Online • Agente ativo: $appAgentLabel"
                         } else {
                             "⚠️ Resposta HTTP ${resp.code} em $healthUrl"
                         }
@@ -237,6 +269,7 @@ class MainActivity : AppCompatActivity() {
         statusOverride: String? = null,
         runningOverride: Boolean? = null
     ) {
+        syncAgentSelection()
         val running = runningOverride ?: WakeWordService.isServiceRunning
         binding.tvStatus.text = statusOverride ?: if (running) {
             if (WakeWordService.isSessionActive) "💬 Sessão ativa — pode falar…" else "🎙️ Aguardando \"Oi, Clarice\"…"

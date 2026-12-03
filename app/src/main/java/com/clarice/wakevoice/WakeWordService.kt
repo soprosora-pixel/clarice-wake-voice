@@ -18,9 +18,11 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
@@ -46,7 +48,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 class WakeWordService : Service() {
 
@@ -58,6 +62,9 @@ class WakeWordService : Service() {
         const val PREFS_NAME = "clarice_wake_prefs"
         const val KEY_ENDPOINT_URL = "endpoint_url"
         const val KEY_TRANSCRIPT_LOG = "transcript_log"
+        const val KEY_SELECTED_PROVIDER = "selected_provider"
+        const val KEY_AUDIO_BOOST = "audio_boost_enabled"
+        const val DEFAULT_PROVIDER = "clarice_agente"
         const val WAKE_GREETING_TEXT = "Oi, chefe, o que você deseja?"
 
         const val ACTION_TRANSCRIPT = "com.clarice.wakevoice.ACTION_TRANSCRIPT"
@@ -71,7 +78,7 @@ class WakeWordService : Service() {
         const val SAMPLE_RATE = 16000
         private const val FRAME_MS = 100
         private const val PRE_ROLL_FRAMES = 5
-        private const val SILENCE_END_FRAMES = 7
+        private const val SILENCE_END_FRAMES = 5
         private const val MIN_SPEECH_FRAMES = 2
         private const val MAX_UTTERANCE_FRAMES = 65
         private const val MAX_BARGE_FRAMES = 25
@@ -94,7 +101,7 @@ class WakeWordService : Service() {
             RegexOption.IGNORE_CASE
         )
         private val STOP_SPEAKING_REGEX = Regex(
-            """\b(?:cal[ae]\s*(?:a\s*)?boc[ao]|calaboc[ao]|car[ao]\s*a?\s*boca|fic[ae]\s+quiet[ao]|quiet[ao]|sil[eê]ncio|par[ae]\s+de\s+falar|par[ae]\s+claric[ea]|pode\s+parar|chega|basta)\b""",
+            """\b(?:cal[ae]\s*(?:a\s*)?boc[ao]|calaboc[ao]|car[ao]\s*a?\s*boca|fic[ae]\s+quiet[ao]|quiet[ao]|sil[eê]ncio|par[ae]\s+de\s+falar|pode\s+parar|chega|basta)\b|^\s*par[ae]\s*,?\s*claric[ea]\b""",
             RegexOption.IGNORE_CASE
         )
         private val NOISE_ONLY_REGEX = Regex(
@@ -167,6 +174,50 @@ class WakeWordService : Service() {
                 .remove(KEY_TRANSCRIPT_LOG)
                 .apply()
         }
+
+        fun normalizeSelectedProvider(raw: String?): String {
+            return when ((raw ?: "").trim().lowercase(Locale.ROOT)) {
+                "clarice_padrao", "padrao", "freellmapi" -> "clarice_padrao"
+                "agy", "clarice" -> "agy"
+                "agy2", "agy 2" -> "agy2"
+                else -> "clarice_agente"
+            }
+        }
+
+        fun getProviderDisplayName(provider: String?): String {
+            return when (normalizeSelectedProvider(provider)) {
+                "clarice_padrao" -> "Clarice Padrão"
+                "agy" -> "AGY"
+                "agy2" -> "AGY 2"
+                else -> "Clarice Agente"
+            }
+        }
+
+        fun getSelectedProvider(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return normalizeSelectedProvider(prefs.getString(KEY_SELECTED_PROVIDER, DEFAULT_PROVIDER))
+        }
+
+        fun setSelectedProvider(context: Context, provider: String): String {
+            val norm = normalizeSelectedProvider(provider)
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SELECTED_PROVIDER, norm)
+                .apply()
+            return norm
+        }
+
+        fun isAudioBoostEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUDIO_BOOST, true)
+        }
+
+        fun setAudioBoostEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_AUDIO_BOOST, enabled)
+                .apply()
+        }
     }
 
     private var audioRecord: AudioRecord? = null
@@ -182,6 +233,7 @@ class WakeWordService : Service() {
     private var ttsReady = false
     private val playerLock = Any()
     private var activeMediaPlayer: MediaPlayer? = null
+    private var activeLoudnessEnhancer: LoudnessEnhancer? = null
     private var activeTempAudioFile: File? = null
     @Volatile
     private var activeCommandCall: Call? = null
@@ -515,6 +567,11 @@ class WakeWordService : Service() {
                 broadcastStatus("🎙️ Sessão expirada — diga \"Oi, Clarice\"", running = true)
             }
 
+            if (isAudioBoostEnabled(this)) {
+                applyMicGainWithSoftLimiter(buffer, read, gain = 3.0)
+            } else {
+                applyMicGainWithSoftLimiter(buffer, read, gain = 1.4)
+            }
             val rms = computeRms(buffer, read)
             val pcmBytes = shortsToLittleEndianBytes(buffer, read)
 
@@ -592,7 +649,7 @@ class WakeWordService : Service() {
                 bargeTotalFrames = 0
             }
 
-            val threshold = max(32.0, noiseFloorRms * 1.65 + 12.0)
+            val threshold = max(22.0, noiseFloorRms * 1.48 + 9.0)
             val isVoice = rms >= threshold
 
             if (!inSpeech && !isVoice) {
@@ -646,6 +703,16 @@ class WakeWordService : Service() {
                     totalUtteranceFrames = 0
                 }
             }
+        }
+    }
+
+    private fun applyMicGainWithSoftLimiter(samples: ShortArray, length: Int, gain: Double) {
+        if (length <= 0 || gain <= 1.05) return
+        val maxVal = 32767.0
+        for (i in 0 until length) {
+            val scaled = (samples[i].toDouble() * gain) / maxVal
+            val limited = tanh(scaled) * maxVal
+            samples[i] = limited.roundToInt().coerceIn(-32767, 32767).toShort()
         }
     }
 
@@ -812,8 +879,10 @@ class WakeWordService : Service() {
         for ((role, msg) in conversationHistory.takeLast(8)) {
             histArray.put(JSONObject().put("role", role).put("text", msg))
         }
+        val selectedProvider = getSelectedProvider(this)
         val bodyJson = JSONObject()
             .put("text", commandText)
+            .put("provider", selectedProvider)
             .put("history", histArray)
             .put("speak", true)
             .toString()
@@ -841,6 +910,12 @@ class WakeWordService : Service() {
                 if (action == "stop_speaking") {
                     stopPlayback(silent = false)
                     return
+                }
+                if (action == "switch_provider") {
+                    val newTarget = json.optString("target", json.optString("provider", "")).trim()
+                    if (newTarget.isNotBlank()) {
+                        setSelectedProvider(this, newTarget)
+                    }
                 }
 
                 val sessionActiveFromServer = json.optBoolean("session_active", action != "end_session")
@@ -968,6 +1043,8 @@ class WakeWordService : Service() {
             broadcastStatus("🔊 Clarice (Voz V2) falando…", running = true)
 
             synchronized(playerLock) {
+                try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
+                activeLoudnessEnhancer = null
                 try { activeMediaPlayer?.release() } catch (_: Exception) {}
                 try { activeTempAudioFile?.delete() } catch (_: Exception) {}
                 activeTempAudioFile = tmpFile
@@ -978,9 +1055,12 @@ class WakeWordService : Service() {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
+                    setVolume(1.0f, 1.0f)
                     setDataSource(tmpFile.absolutePath)
                     setOnCompletionListener { player ->
                         synchronized(playerLock) {
+                            try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
+                            activeLoudnessEnhancer = null
                             if (activeMediaPlayer === player) activeMediaPlayer = null
                             try { player.release() } catch (_: Exception) {}
                             try { tmpFile.delete() } catch (_: Exception) {}
@@ -990,6 +1070,8 @@ class WakeWordService : Service() {
                     }
                     setOnErrorListener { player, _, _ ->
                         synchronized(playerLock) {
+                            try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
+                            activeLoudnessEnhancer = null
                             if (activeMediaPlayer === player) activeMediaPlayer = null
                             try { player.release() } catch (_: Exception) {}
                             try { tmpFile.delete() } catch (_: Exception) {}
@@ -1000,6 +1082,15 @@ class WakeWordService : Service() {
                         true
                     }
                     prepare()
+                    if (isAudioBoostEnabled(this@WakeWordService)) {
+                        try {
+                            val enhancer = LoudnessEnhancer(audioSessionId).apply {
+                                setTargetGain(850)
+                                enabled = true
+                            }
+                            activeLoudnessEnhancer = enhancer
+                        } catch (_: Exception) {}
+                    }
                     start()
                 }
                 activeMediaPlayer = mp
@@ -1028,7 +1119,10 @@ class WakeWordService : Service() {
         openCommandWindowAfterSpeech = openWindowAfter
         isSpeaking = true
         broadcastStatus("🔊 Clarice falando… (diga \"cala a boca\" para parar)", running = true)
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId)
+        val ttsParams = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, ttsParams, uttId)
     }
 
     private fun endConversationSession(announce: Boolean) {
@@ -1055,6 +1149,8 @@ class WakeWordService : Service() {
         activeCommandCall = null
 
         synchronized(playerLock) {
+            try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
+            activeLoudnessEnhancer = null
             try {
                 if (activeMediaPlayer?.isPlaying == true) activeMediaPlayer?.stop()
             } catch (_: Exception) {}
