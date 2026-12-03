@@ -91,7 +91,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnSaveTest.setOnClickListener { saveAndTestEndpoint() }
         binding.btnStart.setOnClickListener {
             saveEndpointQuietly()
-            requestBatteryExemptionIfNeeded()
             requestPermissionsAndStart()
         }
         binding.btnStop.setOnClickListener { stopWakeService() }
@@ -248,6 +247,7 @@ class MainActivity : AppCompatActivity() {
             startService(intent)
         }
         updateUI(runningOverride = true)
+        binding.root.postDelayed({ requestBatteryExemptionIfNeeded() }, 1200L)
     }
 
     private fun stopWakeService() {

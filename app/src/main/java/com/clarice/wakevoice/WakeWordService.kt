@@ -2,6 +2,7 @@ package com.clarice.wakevoice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,11 +14,12 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
@@ -25,6 +27,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -47,10 +50,11 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 class WakeWordService : Service() {
 
@@ -77,10 +81,10 @@ class WakeWordService : Service() {
 
         const val SAMPLE_RATE = 16000
         private const val FRAME_MS = 100
-        private const val PRE_ROLL_FRAMES = 5
-        private const val SILENCE_END_FRAMES = 5
-        private const val MIN_SPEECH_FRAMES = 2
-        private const val MAX_UTTERANCE_FRAMES = 65
+        private const val PRE_ROLL_FRAMES = 6
+        private const val SILENCE_END_FRAMES = 9
+        private const val MIN_SPEECH_FRAMES = 3
+        private const val MAX_UTTERANCE_FRAMES = 90
         private const val MAX_BARGE_FRAMES = 25
         private const val BARGE_SILENCE_END_FRAMES = 3
         private const val SESSION_TIMEOUT_MS = 60_000L
@@ -222,8 +226,10 @@ class WakeWordService : Service() {
 
     private var audioRecord: AudioRecord? = null
     private var aecEffect: AcousticEchoCanceler? = null
-    private var agcEffect: AutomaticGainControl? = null
     private var nsEffect: NoiseSuppressor? = null
+    @Volatile
+    private var micSilencedByOs = false
+    private var recordingCallback: Any? = null
     private var recordingThread: Thread? = null
     private var uploadExecutor: ExecutorService? = null
     private var bargeInExecutor: ExecutorService? = null
@@ -405,7 +411,7 @@ class WakeWordService : Service() {
         val recordBufBytes = minBuf.coerceAtLeast(frameShorts * 2 * 4)
 
         var recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -414,7 +420,7 @@ class WakeWordService : Service() {
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             recorder = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -432,24 +438,50 @@ class WakeWordService : Service() {
             }
         } catch (_: Exception) {}
         try {
-            if (AutomaticGainControl.isAvailable()) {
-                agcEffect = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
-            }
-        } catch (_: Exception) {}
-        try {
             if (NoiseSuppressor.isAvailable()) {
                 nsEffect = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }
         } catch (_: Exception) {}
+        registerMicSilenceCallback(recorder.audioSessionId)
 
         return recorder
     }
 
+    private fun registerMicSilenceCallback(sessionId: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val prev = recordingCallback as? AudioManager.AudioRecordingCallback
+            if (prev != null) {
+                am.unregisterAudioRecordingCallback(prev)
+            }
+            val cb = object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val mine = configs.firstOrNull { it.clientAudioSessionId == sessionId }
+                        if (mine != null) {
+                            micSilencedByOs = mine.isClientSilenced
+                        }
+                    }
+                }
+            }
+            recordingCallback = cb
+            am.registerAudioRecordingCallback(cb, null)
+        } catch (_: Exception) {}
+    }
+
     private fun releaseAudioRecorderOnly() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val prev = recordingCallback as? AudioManager.AudioRecordingCallback
+                if (prev != null) am.unregisterAudioRecordingCallback(prev)
+            } catch (_: Exception) {}
+            recordingCallback = null
+        }
+        micSilencedByOs = false
         try { aecEffect?.release() } catch (_: Exception) {}
         aecEffect = null
-        try { agcEffect?.release() } catch (_: Exception) {}
-        agcEffect = null
         try { nsEffect?.release() } catch (_: Exception) {}
         nsEffect = null
         try { audioRecord?.stop() } catch (_: Exception) {}
@@ -526,9 +558,10 @@ class WakeWordService : Service() {
         var bargeTotalFrames = 0
         var speakingRmsFloor = 180.0
 
-        var noiseFloorRms = 22.0
+        var noiseFloorRms = 18.0
         var lastMeterMs = 0L
         var consecutiveErrors = 0
+        var consecutiveZeroRmsFrames = 0
         var recoveryFailures = 0
 
         while (isRecording && !Thread.currentThread().isInterrupted) {
@@ -567,10 +600,20 @@ class WakeWordService : Service() {
                 broadcastStatus("🎙️ Sessão expirada — diga \"Oi, Clarice\"", running = true)
             }
 
-            if (isAudioBoostEnabled(this)) {
-                applyMicGainWithSoftLimiter(buffer, read, gain = 3.0)
+            val rawRms = computeRms(buffer, read)
+            if (!isSpeaking && (micSilencedByOs || rawRms < 0.25)) {
+                consecutiveZeroRmsFrames += 1
+                if (consecutiveZeroRmsFrames >= 35) {
+                    consecutiveZeroRmsFrames = 0
+                    attemptAudioRecordRecovery()
+                    continue
+                }
             } else {
-                applyMicGainWithSoftLimiter(buffer, read, gain = 1.4)
+                consecutiveZeroRmsFrames = 0
+            }
+
+            if (isAudioBoostEnabled(this)) {
+                applyCleanLinearBoost(buffer, read, maxGain = 2.0)
             }
             val rms = computeRms(buffer, read)
             val pcmBytes = shortsToLittleEndianBytes(buffer, read)
@@ -649,7 +692,7 @@ class WakeWordService : Service() {
                 bargeTotalFrames = 0
             }
 
-            val threshold = max(22.0, noiseFloorRms * 1.48 + 9.0)
+            val threshold = max(18.0, noiseFloorRms * 1.45 + 7.0)
             val isVoice = rms >= threshold
 
             if (!inSpeech && !isVoice) {
@@ -706,13 +749,19 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun applyMicGainWithSoftLimiter(samples: ShortArray, length: Int, gain: Double) {
-        if (length <= 0 || gain <= 1.05) return
-        val maxVal = 32767.0
+    private fun applyCleanLinearBoost(samples: ShortArray, length: Int, maxGain: Double) {
+        if (length <= 0 || maxGain <= 1.05) return
+        var peak = 0
         for (i in 0 until length) {
-            val scaled = (samples[i].toDouble() * gain) / maxVal
-            val limited = tanh(scaled) * maxVal
-            samples[i] = limited.roundToInt().coerceIn(-32767, 32767).toShort()
+            val a = abs(samples[i].toInt())
+            if (a > peak) peak = a
+        }
+        if (peak < 25 || peak >= 18000) return
+        val gain = min(maxGain, 26000.0 / peak.toDouble())
+        if (gain <= 1.05) return
+        for (i in 0 until length) {
+            val v = (samples[i].toDouble() * gain).roundToInt().coerceIn(-32767, 32767)
+            samples[i] = v.toShort()
         }
     }
 
@@ -1231,6 +1280,32 @@ class WakeWordService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (isRecording && isServiceRunning) {
+            try {
+                val restartIntent = Intent(applicationContext, WakeWordService::class.java)
+                val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        applicationContext,
+                        77,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                } else {
+                    PendingIntent.getService(
+                        applicationContext,
+                        77,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                }
+                val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 600L, pi)
+            } catch (_: Exception) {}
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
