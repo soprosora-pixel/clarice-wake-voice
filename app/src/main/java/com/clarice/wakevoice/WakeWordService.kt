@@ -80,15 +80,15 @@ class WakeWordService : Service() {
         const val EXTRA_IS_RUNNING = "extra_is_running"
 
         const val SAMPLE_RATE = 16000
-        private const val FRAME_MS = 100
-        private const val PRE_ROLL_FRAMES = 6
-        private const val SILENCE_END_FRAMES = 9
+        private const val FRAME_MS = 80
+        private const val PRE_ROLL_FRAMES = 5
+        private const val SILENCE_END_FRAMES = 6
         private const val MIN_SPEECH_FRAMES = 3
-        private const val MAX_UTTERANCE_FRAMES = 90
+        private const val MAX_UTTERANCE_FRAMES = 100
         private const val MAX_BARGE_FRAMES = 25
         private const val BARGE_SILENCE_END_FRAMES = 3
         private const val SESSION_TIMEOUT_MS = 60_000L
-        private const val POST_SPEECH_COOLDOWN_MS = 850L
+        private const val POST_SPEECH_COOLDOWN_MS = 450L
         private const val WAKELOCK_RENEW_MS = 4 * 60 * 60 * 1000L
         private const val MAX_LOG_LINES = 60
 
