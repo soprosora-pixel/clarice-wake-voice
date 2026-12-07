@@ -69,7 +69,7 @@ class WakeWordService : Service() {
         const val KEY_SELECTED_PROVIDER = "selected_provider"
         const val KEY_AUDIO_BOOST = "audio_boost_enabled"
         const val DEFAULT_PROVIDER = "clarice_agente"
-        const val WAKE_GREETING_TEXT = "Oi, chefe, o que você deseja?"
+        const val WAKE_GREETING_TEXT = "Oi, chefe, tudo bom com você?"
 
         const val ACTION_TRANSCRIPT = "com.clarice.wakevoice.ACTION_TRANSCRIPT"
         const val ACTION_STATUS = "com.clarice.wakevoice.ACTION_STATUS"
@@ -82,10 +82,10 @@ class WakeWordService : Service() {
         const val SAMPLE_RATE = 16000
         private const val FRAME_MS = 80
         private const val PRE_ROLL_FRAMES = 5
-        private const val SILENCE_END_FRAMES = 6
+        private const val SILENCE_END_FRAMES = 9 // ~0.72s silence after speech
         private const val MIN_SPEECH_FRAMES = 3
-        private const val MAX_UTTERANCE_FRAMES = 100
-        private const val MAX_BARGE_FRAMES = 25
+        private const val MAX_UTTERANCE_FRAMES = 140
+        private const val MAX_BARGE_FRAMES = 18
         private const val BARGE_SILENCE_END_FRAMES = 3
         private const val SESSION_TIMEOUT_MS = 60_000L
         private const val POST_SPEECH_COOLDOWN_MS = 450L
@@ -259,7 +259,20 @@ class WakeWordService : Service() {
     private var lastWakeLockRenewMs = 0L
 
     private val activeGeneration = AtomicLong(0L)
+    private val activeServerTurnId = AtomicLong(0L)
+    private val queuedSentences = ArrayDeque<QueuedSpeechChunk>()
+    @Volatile
+    private var streamFinishedForActiveGen = true
     private val conversationHistory = mutableListOf<Pair<String, String>>()
+
+    private data class QueuedSpeechChunk(
+        val gen: Long,
+        val serverTurnId: Long,
+        val text: String,
+        val audioBase64: String,
+        val mimeType: String,
+        val openWindowAfter: Boolean,
+    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -323,6 +336,28 @@ class WakeWordService : Service() {
     private fun onPlaybackFinished(utteranceId: String?) {
         val currentTag = "clarice_${speechSeq.get()}"
         if (utteranceId == null || utteranceId == currentTag) {
+            val nextChunk: QueuedSpeechChunk? = synchronized(playerLock) {
+                val curGen = activeGeneration.get()
+                while (queuedSentences.isNotEmpty() && queuedSentences.first().gen != curGen) {
+                    queuedSentences.removeFirst()
+                }
+                if (queuedSentences.isNotEmpty()) queuedSentences.removeFirst() else null
+            }
+            if (nextChunk != null) {
+                if (nextChunk.audioBase64.isNotBlank()) {
+                    val started = playBase64AudioAsync(
+                        nextChunk.audioBase64,
+                        nextChunk.mimeType,
+                        nextChunk.text,
+                        nextChunk.gen,
+                        nextChunk.openWindowAfter,
+                    )
+                    if (started) return
+                }
+                speakLocalTtsAsync(nextChunk.text, gen = nextChunk.gen, openWindowAfter = nextChunk.openWindowAfter)
+                return
+            }
+
             speakCooldownUntilMs = System.currentTimeMillis() + POST_SPEECH_COOLDOWN_MS
             isSpeaking = false
             if (openCommandWindowAfterSpeech && isSessionActive) {
@@ -411,7 +446,7 @@ class WakeWordService : Service() {
         val recordBufBytes = minBuf.coerceAtLeast(frameShorts * 2 * 4)
 
         var recorder = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -421,6 +456,16 @@ class WakeWordService : Service() {
             recorder.release()
             recorder = AudioRecord(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                recordBufBytes
+            )
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            recorder = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -833,7 +878,7 @@ class WakeWordService : Service() {
         if (text.isBlank()) return
 
         if (STOP_SPEAKING_REGEX.containsMatchIn(text)) {
-            stopPlayback(silent = false)
+            stopPlayback(silent = false, notifyServer = true)
             logLine("🔇 Você: $text (fala interrompida)")
             return
         }
@@ -843,12 +888,18 @@ class WakeWordService : Service() {
         val (wakeKind, inlineCommand) = extractWakeAndCommand(text)
 
         if (duringPlayback) {
-            if (wakeKind == WakeKind.GREETING && inlineCommand.length >= 3 && !NOISE_ONLY_REGEX.matches(inlineCommand)) {
-                stopPlayback(silent = true)
+            val bargeCmd = when {
+                wakeKind == WakeKind.GREETING && inlineCommand.length >= 3 && !NOISE_ONLY_REGEX.matches(inlineCommand) -> inlineCommand
+                isSessionActive && text.length >= 3 && !NOISE_ONLY_REGEX.matches(text) -> text
+                else -> ""
+            }
+            if (bargeCmd.isNotBlank()) {
+                stopPlayback(silent = true, notifyServer = true)
                 val newGen = activeGeneration.get()
-                logLine("🔔 Você: $inlineCommand")
+                logLine("🔔 Interrupção (barge-in): $bargeCmd")
                 isSessionActive = true
-                executeClariceCommand(audioUrl, inlineCommand, newGen)
+                commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+                executeClariceCommand(audioUrl, bargeCmd, newGen)
             }
             return
         }
@@ -880,12 +931,13 @@ class WakeWordService : Service() {
             commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
             updateNotificationText("Clarice ativada — ouvindo você…")
             broadcastStatus("💬 Clarice ativada — pode falar!", running = true)
-            executeClariceCommand(audioUrl, text, gen)
+            logLine("✨ Clarice (cache local): $WAKE_GREETING_TEXT")
+            playCachedWakeGreetingAsync(gen)
             return
         }
 
         if (STOP_SPEAKING_REGEX.containsMatchIn(inlineCommand)) {
-            stopPlayback(silent = false)
+            stopPlayback(silent = false, notifyServer = true)
             logLine("🔇 Você: $inlineCommand (fala interrompida)")
             return
         }
@@ -918,10 +970,108 @@ class WakeWordService : Service() {
         return WakeKind.NONE to normalized
     }
 
+    private fun playCachedWakeGreetingAsync(gen: Long) {
+        if (gen != activeGeneration.get()) return
+        try {
+            val resId = resources.getIdentifier("oi_chefe", "raw", packageName)
+            if (resId != 0) {
+                val seq = speechSeq.incrementAndGet()
+                val currentTag = "clarice_${seq}"
+                openCommandWindowAfterSpeech = true
+                isSpeaking = true
+                commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+                broadcastStatus("🔊 Clarice (Wake Instantâneo) falando…", running = true)
+                synchronized(playerLock) {
+                    queuedSentences.clear()
+                    try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
+                    activeLoudnessEnhancer = null
+                    try { activeMediaPlayer?.release() } catch (_: Exception) {}
+                    try { activeTempAudioFile?.delete() } catch (_: Exception) {}
+                    activeTempAudioFile = null
+                    val mp = MediaPlayer.create(this, resId)
+                    if (mp != null) {
+                        mp.setVolume(1.0f, 1.0f)
+                        mp.setOnCompletionListener { player ->
+                            synchronized(playerLock) {
+                                if (activeMediaPlayer === player) activeMediaPlayer = null
+                                try { player.release() } catch (_: Exception) {}
+                            }
+                            onPlaybackFinished(currentTag)
+                        }
+                        mp.setOnErrorListener { player, _, _ ->
+                            synchronized(playerLock) {
+                                if (activeMediaPlayer === player) activeMediaPlayer = null
+                                try { player.release() } catch (_: Exception) {}
+                            }
+                            isSpeaking = false
+                            speakLocalTtsAsync(WAKE_GREETING_TEXT, gen = gen, openWindowAfter = true)
+                            true
+                        }
+                        activeMediaPlayer = mp
+                        mp.start()
+                        return
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        speakLocalTtsAsync(WAKE_GREETING_TEXT, gen = gen, openWindowAfter = true)
+    }
+
+    private fun enqueueOrPlaySentenceAsync(
+        text: String,
+        audioBase64: String,
+        mimeType: String,
+        gen: Long,
+        serverTurnId: Long,
+        openWindowAfter: Boolean,
+    ) {
+        if (gen != activeGeneration.get()) return
+        val shouldPlayNow: Boolean = synchronized(playerLock) {
+            if (activeMediaPlayer?.isPlaying == true || tts?.isSpeaking == true) {
+                queuedSentences.addLast(
+                    QueuedSpeechChunk(
+                        gen = gen,
+                        serverTurnId = serverTurnId,
+                        text = text,
+                        audioBase64 = audioBase64,
+                        mimeType = mimeType,
+                        openWindowAfter = openWindowAfter,
+                    )
+                )
+                false
+            } else {
+                true
+            }
+        }
+        if (shouldPlayNow) {
+            speakReplyAsync(
+                text = text,
+                audioBase64 = audioBase64,
+                mimeType = mimeType,
+                gen = gen,
+                openWindowAfter = openWindowAfter,
+            )
+        }
+    }
+
+    private fun notifyServerInterruptAsync(audioUrl: String, reason: String) {
+        val intUrl = deriveRouteUrl(audioUrl, "interrupt")
+        bargeInExecutor?.execute {
+            try {
+                val req = Request.Builder()
+                    .url(intUrl)
+                    .post(JSONObject().put("reason", reason).toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                client.newCall(req).execute().use { }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun executeClariceCommand(audioUrl: String, commandText: String, gen: Long) {
         if (gen != activeGeneration.get()) return
+        val streamUrl = deriveRouteUrl(audioUrl, "command/stream")
         val cmdUrl = deriveRouteUrl(audioUrl, "command")
-        broadcastStatus("⏳ Clarice pensando…", running = true)
+        broadcastStatus("⏳ Clarice respondendo em tempo real…", running = true)
         updateNotificationText("Processando: $commandText")
 
         val histArray = JSONArray()
@@ -936,80 +1086,143 @@ class WakeWordService : Service() {
             .put("speak", true)
             .toString()
 
-        val req = Request.Builder()
-            .url(cmdUrl)
+        val streamReq = Request.Builder()
+            .url(streamUrl)
             .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        val call = client.newCall(req)
+        val call = client.newCall(streamReq)
         activeCommandCall = call
+        streamFinishedForActiveGen = false
 
         try {
             call.execute().use { resp ->
                 if (gen != activeGeneration.get()) return
+                if (resp.code == 404) {
+                    // Legacy gateway fallback (/command)
+                    val legacyReq = Request.Builder()
+                        .url(cmdUrl)
+                        .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    val legacyCall = client.newCall(legacyReq)
+                    activeCommandCall = legacyCall
+                    legacyCall.execute().use { lresp ->
+                        if (gen != activeGeneration.get() || !lresp.isSuccessful) return
+                        val json = JSONObject(lresp.body?.string().orEmpty())
+                        val reply = json.optString("reply", "").trim().ifEmpty { "Pronto." }
+                        logLine("✨ Clarice: $reply")
+                        speakReplyAsync(
+                            text = reply,
+                            audioBase64 = json.optString("audio_base64", ""),
+                            mimeType = json.optString("mime_type", ""),
+                            gen = gen,
+                            openWindowAfter = json.optBoolean("session_active", true),
+                        )
+                    }
+                    return
+                }
                 if (!resp.isSuccessful) {
                     val isWakeOnly = extractWakeAndCommand(commandText).let { (k, c) -> k == WakeKind.GREETING && c.isBlank() }
-                    val fallbackMsg = if (isWakeOnly) WAKE_GREETING_TEXT else "Erro ao consultar Clarice."
-                    logLine("⚠️ $fallbackMsg (HTTP ${resp.code})")
-                    speakReplyAsync(fallbackMsg, audioBase64 = "", gen = gen, openWindowAfter = isSessionActive)
+                    if (isWakeOnly) {
+                        playCachedWakeGreetingAsync(gen)
+                    } else {
+                        logLine("⚠️ Erro ao consultar Clarice (HTTP ${resp.code})")
+                        speakLocalTtsAsync("Erro ao consultar Clarice.", gen = gen, openWindowAfter = isSessionActive)
+                    }
                     return
                 }
-                val json = JSONObject(resp.body?.string().orEmpty())
-                val action = json.optString("action", "")
-                if (action == "stop_speaking") {
-                    stopPlayback(silent = false)
-                    return
-                }
-                if (action == "switch_provider") {
-                    val newTarget = json.optString("target", json.optString("provider", "")).trim()
-                    if (newTarget.isNotBlank()) {
-                        setSelectedProvider(this, newTarget)
+
+                val reader = resp.body?.charStream()?.buffered() ?: return
+                var streamedAnyAudio = false
+                var capturedServerTurnId = 0L
+                while (true) {
+                    if (gen != activeGeneration.get()) break
+                    val line = reader.readLine() ?: break
+                    val cleanLine = line.trim()
+                    if (cleanLine.isEmpty()) continue
+                    val ev = try { JSONObject(cleanLine) } catch (_: Exception) { continue }
+                    val evTurnId = ev.optLong("turn_id", 0L)
+                    if (capturedServerTurnId == 0L && evTurnId > 0L) {
+                        capturedServerTurnId = evTurnId
+                        activeServerTurnId.set(evTurnId)
+                    } else if (evTurnId > 0L && activeServerTurnId.get() > evTurnId) {
+                        // Discard chunk belonging to an obsolete server turn_id
+                        continue
+                    }
+
+                    when (ev.optString("type", "")) {
+                        "tts_sentence" -> {
+                            val sentText = ev.optString("text", "").trim()
+                            val b64 = ev.optString("audio_base64", "")
+                            val mime = ev.optString("mime_type", "audio/mpeg")
+                            if (sentText.isNotBlank() || b64.isNotBlank()) {
+                                streamedAnyAudio = true
+                                enqueueOrPlaySentenceAsync(
+                                    text = sentText,
+                                    audioBase64 = b64,
+                                    mimeType = mime,
+                                    gen = gen,
+                                    serverTurnId = evTurnId,
+                                    openWindowAfter = true,
+                                )
+                            }
+                        }
+                        "interrupted" -> {
+                            break
+                        }
+                        "done" -> {
+                            streamFinishedForActiveGen = true
+                            val action = ev.optString("action", "")
+                            if (action == "stop_speaking") {
+                                stopPlayback(silent = false, notifyServer = false)
+                                return
+                            }
+                            if (action == "switch_provider") {
+                                val newTarget = ev.optString("target", ev.optString("provider", "")).trim()
+                                if (newTarget.isNotBlank()) setSelectedProvider(this, newTarget)
+                            }
+                            val sessionActiveFromServer = ev.optBoolean("session_active", action != "end_session")
+                            isSessionActive = sessionActiveFromServer
+                            if (!sessionActiveFromServer) commandWindowUntilMs = 0L
+
+                            val reply = ev.optString("reply", "").trim().ifEmpty { "Pronto." }
+                            val target = ev.optString("target", "")
+                            val url = ev.optString("url", "")
+                            val launchedByServer = ev.optBoolean("launched_by_server", false)
+                            val providerLabel = ev.optString("provider_label", "")
+
+                            conversationHistory.add("user" to commandText)
+                            conversationHistory.add("assistant" to reply)
+                            while (conversationHistory.size > 16) conversationHistory.removeAt(0)
+
+                            val modePrefix = if (providerLabel.isNotBlank() && action == "chat") "[$providerLabel] " else ""
+                            logLine("✨ Clarice: $modePrefix$reply")
+                            updateNotificationText("Clarice: $reply")
+
+                            if (action == "open_app" && !launchedByServer) {
+                                openInstalledOrWebApp(target, url)
+                            }
+                            if (!streamedAnyAudio && reply.isNotBlank()) {
+                                enqueueOrPlaySentenceAsync(
+                                    text = reply,
+                                    audioBase64 = ev.optString("audio_base64", ""),
+                                    mimeType = ev.optString("mime_type", ""),
+                                    gen = gen,
+                                    serverTurnId = evTurnId,
+                                    openWindowAfter = sessionActiveFromServer,
+                                )
+                            }
+                        }
                     }
                 }
-
-                val sessionActiveFromServer = json.optBoolean("session_active", action != "end_session")
-                isSessionActive = sessionActiveFromServer
-                if (!sessionActiveFromServer) {
-                    commandWindowUntilMs = 0L
-                }
-
-                val reply = json.optString("reply", "").trim().ifEmpty { "Pronto." }
-                val target = json.optString("target", "")
-                val url = json.optString("url", "")
-                val launchedByServer = json.optBoolean("launched_by_server", false)
-                val audioBase64 = json.optString("audio_base64", "")
-                val mimeType = json.optString("mime_type", "")
-                val providerLabel = json.optString("provider_label", "")
-
-                conversationHistory.add("user" to commandText)
-                conversationHistory.add("assistant" to reply)
-                while (conversationHistory.size > 16) {
-                    conversationHistory.removeAt(0)
-                }
-
-                val modePrefix = if (providerLabel.isNotBlank() && action == "chat") "[$providerLabel] " else ""
-                logLine("✨ Clarice: $modePrefix$reply")
-                updateNotificationText("Clarice: $reply")
-
-                if (action == "open_app" && !launchedByServer) {
-                    openInstalledOrWebApp(target, url)
-                }
-
-                speakReplyAsync(
-                    text = reply,
-                    audioBase64 = audioBase64,
-                    mimeType = mimeType,
-                    gen = gen,
-                    openWindowAfter = sessionActiveFromServer
-                )
             }
         } catch (_: Exception) {
             if (!call.isCanceled() && gen == activeGeneration.get()) {
                 val (wakeKind, inlineCmd) = extractWakeAndCommand(commandText)
                 if (wakeKind == WakeKind.GREETING && inlineCmd.isBlank()) {
                     isSessionActive = true
-                    logLine("✨ Clarice (local): $WAKE_GREETING_TEXT")
-                    speakReplyAsync(WAKE_GREETING_TEXT, audioBase64 = "", gen = gen, openWindowAfter = true)
+                    logLine("✨ Clarice (cache local): $WAKE_GREETING_TEXT")
+                    playCachedWakeGreetingAsync(gen)
                 } else {
                     val errMsg = "Sem conexão com o servidor da Clarice."
                     logLine("⚠️ $errMsg")
@@ -1017,6 +1230,7 @@ class WakeWordService : Service() {
                 }
             }
         } finally {
+            streamFinishedForActiveGen = true
             if (activeCommandCall === call) activeCommandCall = null
         }
     }
@@ -1187,17 +1401,24 @@ class WakeWordService : Service() {
         }
     }
 
-    fun stopPlayback(silent: Boolean = true) {
+    fun stopPlayback(silent: Boolean = true, notifyServer: Boolean = false) {
         activeGeneration.incrementAndGet()
+        activeServerTurnId.incrementAndGet()
         speechSeq.incrementAndGet()
         openCommandWindowAfterSpeech = false
+        streamFinishedForActiveGen = true
 
         try {
             activeCommandCall?.cancel()
         } catch (_: Exception) {}
         activeCommandCall = null
 
+        if (notifyServer) {
+            notifyServerInterruptAsync(getEndpointUrl(this), if (silent) "barge_in" else "user_stop")
+        }
+
         synchronized(playerLock) {
+            queuedSentences.clear()
             try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
             activeLoudnessEnhancer = null
             try {
@@ -1214,7 +1435,7 @@ class WakeWordService : Service() {
         } catch (_: Exception) {}
 
         isSpeaking = false
-        speakCooldownUntilMs = System.currentTimeMillis() + POST_SPEECH_COOLDOWN_MS
+        speakCooldownUntilMs = System.currentTimeMillis() + if (silent) 120L else POST_SPEECH_COOLDOWN_MS
         if (!silent) {
             updateNotificationText(if (isSessionActive) "Sessão ativa — pode falar" else "Aguardando \"Oi, Clarice\"…")
             broadcastStatus("🔇 Silenciada — ${if (isSessionActive) "sessão ativa" else "aguardando \"Oi, Clarice\""}", running = isServiceRunning)
