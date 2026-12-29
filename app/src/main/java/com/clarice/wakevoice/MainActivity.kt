@@ -90,23 +90,34 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnSaveTest.setOnClickListener { saveAndTestEndpoint() }
         binding.btnWatchAccess.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        binding.btnWatchAccess.setOnLongClickListener {
-            val edit = android.widget.EditText(this).apply {
-                hint = "Token local do Watch"
-                setText(WakeWordService.getWatchToken(this@MainActivity))
-                setSingleLine()
-            }
-            androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("Token local do Watch")
-                .setView(edit)
-                .setPositiveButton("Salvar") { _, _ ->
-                    WakeWordService.setWatchToken(this, edit.text?.toString().orEmpty())
+            when {
+                !ClariceWatchService.isAccessibilityEnabled(this) || ClariceWatchService.instance == null ->
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                ClariceWatchService.optedIn(this) -> {
+                    ClariceWatchService.enableLocal(this, false)
                     updateUI()
                 }
-                .setNegativeButton("Cancelar", null)
-                .show()
+                else -> androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Controle local por voz")
+                    .setMessage("Depois de “Oi, Clarice”, a escuta fica ativa por 60 segundos após cada resposta. " +
+                        "Vozes próximas também podem dar comandos.\n\n" +
+                        "A Clarice usa a acessibilidade para localizar, tocar, rolar e preencher controles no YouTube e WhatsApp. " +
+                        "A tela fica no celular. O áudio vai ao serviço local do Termux na porta 8000.\n\n" +
+                        "Confira o contato e a mensagem antes de dizer “confirmo o envio”. Diga “cancelar” para interromper. " +
+                        "Use este botão para desligar o controle.")
+                    .setPositiveButton("Ativar") { _, _ ->
+                        val local = WakeWordService.setEndpointUrl(this, WakeWordService.ENDPOINT_URL)
+                        binding.etEndpointUrl.setText(local)
+                        ClariceWatchService.enableLocal(this, true)
+                        updateUI()
+                        probeServerHealth(local)
+                    }
+                    .setNegativeButton("Agora não", null)
+                    .show()
+            }
+        }
+        binding.btnWatchAccess.setOnLongClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             true
         }
         binding.btnStart.setOnClickListener {
@@ -297,7 +308,12 @@ class MainActivity : AppCompatActivity() {
             "🔴 Parado"
         }
         val watchOn = ClariceWatchService.isAccessibilityEnabled(this)
-        binding.btnWatchAccess.text = if (watchOn) "Watch Visão: Ativo" else "Ativar Watch (Tela)"
+        binding.btnWatchAccess.text = when {
+            !watchOn -> "Permitir acessibilidade"
+            ClariceWatchService.instance == null -> "Reconectar acessibilidade"
+            !ClariceWatchService.optedIn(this) -> "Ativar controle local"
+            else -> "Controle local ligado • Desativar"
+        }
         binding.btnStart.isEnabled = !running
         binding.btnStop.isEnabled = running
         binding.btnMuteSpeech.isEnabled = running

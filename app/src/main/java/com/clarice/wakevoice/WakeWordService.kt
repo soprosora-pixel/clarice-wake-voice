@@ -68,7 +68,6 @@ class WakeWordService : Service() {
         const val KEY_TRANSCRIPT_LOG = "transcript_log"
         const val KEY_SELECTED_PROVIDER = "selected_provider"
         const val KEY_AUDIO_BOOST = "audio_boost_enabled"
-        const val KEY_WATCH_TOKEN = "watch_token"
         const val DEFAULT_PROVIDER = "clarice_agente"
         const val WAKE_GREETING_TEXT = "Oi, chefe, tudo bom com você?"
 
@@ -149,6 +148,9 @@ class WakeWordService : Service() {
 
         fun setEndpointUrl(context: Context, url: String): String {
             val normalized = normalizeEndpointUrl(url)
+            if (normalized != ENDPOINT_URL && ClariceWatchService.optedIn(context)) {
+                ClariceWatchService.enableLocal(context, false)
+            }
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_ENDPOINT_URL, normalized)
@@ -231,17 +233,6 @@ class WakeWordService : Service() {
                 .apply()
         }
 
-        fun getWatchToken(context: Context): String {
-            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_WATCH_TOKEN, "")?.trim() ?: ""
-        }
-
-        fun setWatchToken(context: Context, token: String) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_WATCH_TOKEN, token.trim())
-                .apply()
-        }
     }
 
     private var audioRecord: AudioRecord? = null
@@ -299,6 +290,12 @@ class WakeWordService : Service() {
         .writeTimeout(15, TimeUnit.SECONDS)
         .readTimeout(100, TimeUnit.SECONDS)
         .build()
+
+    private val localVoiceClient by lazy {
+        client.newBuilder().followRedirects(false).followSslRedirects(false)
+            .proxy(java.net.Proxy.NO_PROXY).build()
+    }
+    @Volatile private var localSpeech = false
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -379,6 +376,7 @@ class WakeWordService : Service() {
             }
 
             speakCooldownUntilMs = System.currentTimeMillis() + POST_SPEECH_COOLDOWN_MS
+            localSpeech = false
             isSpeaking = false
             if (openCommandWindowAfterSpeech && isSessionActive) {
                 openCommandWindowAfterSpeech = false
@@ -662,6 +660,7 @@ class WakeWordService : Service() {
 
             val now = System.currentTimeMillis()
             if (isSessionActive && !isSpeaking && commandWindowUntilMs > 0L && now >= commandWindowUntilMs) {
+                ClariceWatchService.cancel()
                 isSessionActive = false
                 commandWindowUntilMs = 0L
                 activeWatchDeadlineMs = 0L
@@ -866,13 +865,14 @@ class WakeWordService : Service() {
     }
 
     private fun enqueueBargeInCheck(pcmBytes: ByteArray) {
+        val localAtCapture = localSpeech
         val executor = bargeInExecutor ?: return
         if (executor.isShutdown || pcmBytes.isEmpty()) return
         val url = getEndpointUrl(this)
         val gen = activeGeneration.get()
         executor.execute {
             if (gen != activeGeneration.get()) return@execute
-            processUtterance(url, pcmBytes, duringPlayback = true, gen = gen)
+            processUtterance(url, pcmBytes, duringPlayback = true, gen = gen, localAtCapture = localAtCapture)
         }
     }
 
@@ -883,7 +883,8 @@ class WakeWordService : Service() {
             .build()
 
         return try {
-            client.newCall(request).execute().use { response ->
+            val recognizer = if (audioUrl == ENDPOINT_URL) localVoiceClient else client
+            recognizer.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     broadcastStatus("Erro HTTP ${response.code} em $audioUrl", running = isServiceRunning)
@@ -897,19 +898,76 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun processUtterance(audioUrl: String, pcmBytes: ByteArray, duringPlayback: Boolean, gen: Long) {
-        val text = transcribePcmSync(audioUrl, pcmBytes)?.trim().orEmpty()
-        if (text.isBlank()) return
-
-        if (STOP_SPEAKING_REGEX.containsMatchIn(text)) {
-            stopPlayback(silent = false, notifyServer = true)
-            logLine("🔇 Você: $text (fala interrompida)")
-            return
+    private fun runLocalOrder(order: VoiceOrder, gen: Long) {
+        if (activeGeneration.get() != gen || !isServiceRunning) return
+        isSessionActive = true
+        commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+        activeWatchDeadlineMs = commandWindowUntilMs
+        val watch = ClariceWatchService.instance
+        fun active() = gen == activeGeneration.get() && isWatchAuthorized() &&
+            getEndpointUrl(this) == ENDPOINT_URL && ClariceWatchService.optedIn(this)
+        fun answer(message: String) {
+            if (gen != activeGeneration.get() || !isServiceRunning) return
+            // Only a fixed status is stored, never the query, recipient, draft or visible text.
+            logLine("Controle local • " + message)
+            updateNotificationText("Controle local • sessão de voz")
+            localSpeech = ttsReady && tts != null
+            speakLocalTtsAsync(message, gen, openWindowAfter = true)
         }
+        when {
+            !active() -> answer("Ative o controle local no Clarice Wake Voice.")
+            watch == null -> answer("A acessibilidade está desconectada. Abra o Clarice Wake Voice para reconectar.")
+            else -> {
+                updateNotificationText("Controle local • executando seu pedido")
+                watch.submit(order, { active() }, { result -> if (active()) answer(result) })
+            }
+        }
+    }
 
-        if (gen != activeGeneration.get()) return
+    private fun processUtterance(audioUrl: String, pcmBytes: ByteArray, duringPlayback: Boolean,
+                                 gen: Long, localAtCapture: Boolean = false) {
+        if (audioUrl != getEndpointUrl(this)) return
+        if (ClariceWatchService.optedIn(this) && audioUrl != ENDPOINT_URL) return
+        val text = transcribePcmSync(audioUrl, pcmBytes)?.trim().orEmpty()
+        if (text.isBlank() || gen != activeGeneration.get() || audioUrl != getEndpointUrl(this)) return
 
         val (wakeKind, inlineCommand) = extractWakeAndCommand(text)
+        val local = ClariceWatchService.optedIn(this) && audioUrl == ENDPOINT_URL
+        val awake = wakeKind != WakeKind.NONE || isWatchAuthorized()
+        val order = if (awake && inlineCommand.isNotBlank()) VoiceOrder.parse(inlineCommand) else null
+        if (local && awake && (order?.op == VoiceOrder.Op.CANCEL ||
+                (ClariceWatchService.reviewing() && VoiceOrder.key(inlineCommand).trimEnd('.', '!', '?') == "nao"))) {
+            stopPlayback(silent = true)
+            logLine("Controle local • ação cancelada")
+            updateNotificationText("Controle local • cancelado")
+            return
+        }
+        if (STOP_SPEAKING_REGEX.containsMatchIn(text) && !(local && order != null && order.op in
+                listOf(VoiceOrder.Op.WRITE, VoiceOrder.Op.SEND, VoiceOrder.Op.SEARCH))) {
+            stopPlayback(silent = false, notifyServer = !localAtCapture)
+            logLine("🔇 Fala interrompida")
+            return
+        }
+        // An echo or a fragment captured while speaking can stop, never authorize a touch.
+        if (localAtCapture || (duringPlayback && local && (order != null || ClariceWatchService.reviewing()))) return
+        if (awake && order != null && (local || (audioUrl == ENDPOINT_URL &&
+            order.op in listOf(VoiceOrder.Op.READ, VoiceOrder.Op.SEND, VoiceOrder.Op.CONFIRM,
+                VoiceOrder.Op.CONTACT, VoiceOrder.Op.WRITE)))) {
+            if (!duringPlayback && !isSpeaking) runLocalOrder(order, gen)
+            return
+        }
+        if (local && !awake) {
+            broadcastStatus("🎙️ Aguardando “Oi, Clarice”", running = true)
+            return
+        }
+        if (local && awake && !duringPlayback) {
+            val pending = ClariceWatchService.reviewing()
+            ClariceWatchService.cancel()
+            if (pending) {
+                logLine("Controle local • confirmação cancelada")
+                return
+            }
+        }
 
         if (duringPlayback) {
             val bargeCmd = when {
@@ -956,7 +1014,7 @@ class WakeWordService : Service() {
             isSessionActive = true
             commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
             activeWatchDeadlineMs = commandWindowUntilMs
-            updateNotificationText("Clarice ativada (Controle ativo) — ouvindo você…")
+            updateNotificationText("Clarice ativada — ouvindo você…")
             broadcastStatus("💬 Clarice ativada — pode falar!", running = true)
             logLine("✨ Clarice (cache local): $WAKE_GREETING_TEXT")
             playCachedWakeGreetingAsync(gen)
@@ -1413,7 +1471,9 @@ class WakeWordService : Service() {
         val ttsParams = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, ttsParams, uttId)
+        if (engine.speak(clean, TextToSpeech.QUEUE_FLUSH, ttsParams, uttId) == TextToSpeech.ERROR) {
+            onPlaybackFinished(uttId)
+        }
     }
 
     private fun endConversationSession(announce: Boolean) {
@@ -1431,6 +1491,8 @@ class WakeWordService : Service() {
     }
 
     fun stopPlayback(silent: Boolean = true, notifyServer: Boolean = false) {
+        ClariceWatchService.cancel()
+        localSpeech = false
         activeGeneration.incrementAndGet()
         activeServerTurnId.incrementAndGet()
         speechSeq.incrementAndGet()
