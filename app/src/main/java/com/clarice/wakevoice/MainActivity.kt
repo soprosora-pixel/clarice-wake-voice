@@ -89,6 +89,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnSaveTest.setOnClickListener { saveAndTestEndpoint() }
+        binding.btnWatchAccess.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        binding.btnWatchAccess.setOnLongClickListener {
+            val edit = android.widget.EditText(this).apply {
+                hint = "Token local do Watch"
+                setText(WakeWordService.getWatchToken(this@MainActivity))
+                setSingleLine()
+            }
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Token local do Watch")
+                .setView(edit)
+                .setPositiveButton("Salvar") { _, _ ->
+                    WakeWordService.setWatchToken(this, edit.text?.toString().orEmpty())
+                    updateUI()
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            true
+        }
         binding.btnStart.setOnClickListener {
             saveEndpointQuietly()
             requestPermissionsAndStart()
@@ -276,6 +296,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             "🔴 Parado"
         }
+        val watchOn = ClariceWatchService.isAccessibilityEnabled(this)
+        binding.btnWatchAccess.text = if (watchOn) "Watch Visão: Ativo" else "Ativar Watch (Tela)"
         binding.btnStart.isEnabled = !running
         binding.btnStop.isEnabled = running
         binding.btnMuteSpeech.isEnabled = running

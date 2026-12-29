@@ -1,0 +1,5 @@
+*.jks
+*.keystore
+*.env
+*.bak*
+*.apk

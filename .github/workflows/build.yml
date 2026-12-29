@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: Compile Debug APK
+    name: Compile Clarice Wake Voice APK
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -32,9 +32,38 @@ jobs:
       - name: Build Debug APK (módulo app)
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
+      - name: Assinar com chave permanente (Secrets)
+        env:
+          CLARICE_KEYSTORE_B64: ${{ secrets.CLARICE_KEYSTORE_B64 }}
+          CLARICE_KEYSTORE_PASS: ${{ secrets.CLARICE_KEYSTORE_PASS }}
+          CLARICE_KEY_ALIAS: ${{ secrets.CLARICE_KEY_ALIAS }}
+          CLARICE_KEY_PASS: ${{ secrets.CLARICE_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="app/build/outputs/apk/signed"
+          mkdir -p "$OUT_DIR"
+          IN_APK="app/build/outputs/apk/debug/app-debug.apk"
+          OUT_APK="$OUT_DIR/Clarice-Wake-Voice-1.3.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          if [ -z "$CLARICE_KEYSTORE_B64" ]; then
+            echo "Erro: secret CLARICE_KEYSTORE_B64 ausente." >&2
+            exit 1
+          fi
+          echo "$CLARICE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/clarice_permanent.jks"
+          "$APKSIGNER" sign \
+            --ks "$RUNNER_TEMP/clarice_permanent.jks" \
+            --ks-key-alias "$CLARICE_KEY_ALIAS" \
+            --ks-pass "env:CLARICE_KEYSTORE_PASS" \
+            --key-pass "env:CLARICE_KEY_PASS" \
+            --out "$OUT_APK" \
+            "$IN_APK"
+          rm -f "$RUNNER_TEMP/clarice_permanent.jks"
+          "$APKSIGNER" verify --print-certs "$OUT_APK"
+          sha256sum "$OUT_APK"
+
       - name: Upload APK como artefato
         uses: actions/upload-artifact@v4
         with:
-          name: clarice-wake-app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 7
+          name: clarice-wake-voice-1.3
+          path: app/build/outputs/apk/signed/Clarice-Wake-Voice-1.3.apk
+          retention-days: 14

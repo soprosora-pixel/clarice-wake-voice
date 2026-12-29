@@ -3,4 +3,5 @@
     <string name="status_stopped">🔴 Parado</string>
     <string name="btn_start">Iniciar Escuta</string>
     <string name="btn_stop">Parar Escuta</string>
+    <string name="watch_service_description">Permite à Clarice observar e operar aplicativos visíveis na tela apenas durante sessão de voz autorizada (sem ler senhas ou códigos).</string>
 </resources>

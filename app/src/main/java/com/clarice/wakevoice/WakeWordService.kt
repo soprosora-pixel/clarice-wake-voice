@@ -68,6 +68,7 @@ class WakeWordService : Service() {
         const val KEY_TRANSCRIPT_LOG = "transcript_log"
         const val KEY_SELECTED_PROVIDER = "selected_provider"
         const val KEY_AUDIO_BOOST = "audio_boost_enabled"
+        const val KEY_WATCH_TOKEN = "watch_token"
         const val DEFAULT_PROVIDER = "clarice_agente"
         const val WAKE_GREETING_TEXT = "Oi, chefe, tudo bom com você?"
 
@@ -81,10 +82,10 @@ class WakeWordService : Service() {
 
         const val SAMPLE_RATE = 16000
         private const val FRAME_MS = 80
-        private const val PRE_ROLL_FRAMES = 5
-        private const val SILENCE_END_FRAMES = 9 // ~0.72s silence after speech
-        private const val MIN_SPEECH_FRAMES = 3
-        private const val MAX_UTTERANCE_FRAMES = 140
+        private const val PRE_ROLL_FRAMES = 6 // ~480ms pre-roll protects opening words
+        private const val SILENCE_END_FRAMES = 15 // ~1.20s silence allows natural mid-command pauses
+        private const val MIN_SPEECH_FRAMES = 2
+        private const val MAX_UTTERANCE_FRAMES = 180
         private const val MAX_BARGE_FRAMES = 18
         private const val BARGE_SILENCE_END_FRAMES = 3
         private const val SESSION_TIMEOUT_MS = 60_000L
@@ -120,6 +121,13 @@ class WakeWordService : Service() {
         @Volatile
         var isSessionActive: Boolean = false
             private set
+
+        @Volatile
+        var activeWatchDeadlineMs: Long = 0L
+
+        fun isWatchAuthorized(): Boolean {
+            return isServiceRunning && isSessionActive && System.currentTimeMillis() < activeWatchDeadlineMs
+        }
 
         fun normalizeEndpointUrl(raw: String): String {
             var cleaned = raw.trim().ifEmpty { ENDPOINT_URL }
@@ -220,6 +228,18 @@ class WakeWordService : Service() {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_AUDIO_BOOST, enabled)
+                .apply()
+        }
+
+        fun getWatchToken(context: Context): String {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_WATCH_TOKEN, "")?.trim() ?: ""
+        }
+
+        fun setWatchToken(context: Context, token: String) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_WATCH_TOKEN, token.trim())
                 .apply()
         }
     }
@@ -363,14 +383,17 @@ class WakeWordService : Service() {
             if (openCommandWindowAfterSpeech && isSessionActive) {
                 openCommandWindowAfterSpeech = false
                 commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+                activeWatchDeadlineMs = commandWindowUntilMs
             } else if (!isSessionActive) {
                 openCommandWindowAfterSpeech = false
                 commandWindowUntilMs = 0L
+                activeWatchDeadlineMs = 0L
             }
             val msg = if (isSessionActive && System.currentTimeMillis() < commandWindowUntilMs) {
                 "💬 Sessão ativa — pode falar…"
             } else {
                 isSessionActive = false
+                activeWatchDeadlineMs = 0L
                 "🎙️ Aguardando \"Oi, Clarice\""
             }
             updateNotificationText(if (isSessionActive) "Sessão ativa — pode falar" else "Aguardando \"Oi, Clarice\"…")
@@ -641,6 +664,7 @@ class WakeWordService : Service() {
             if (isSessionActive && !isSpeaking && commandWindowUntilMs > 0L && now >= commandWindowUntilMs) {
                 isSessionActive = false
                 commandWindowUntilMs = 0L
+                activeWatchDeadlineMs = 0L
                 updateNotificationText("Aguardando \"Oi, Clarice\"…")
                 broadcastStatus("🎙️ Sessão expirada — diga \"Oi, Clarice\"", running = true)
             }
@@ -899,6 +923,7 @@ class WakeWordService : Service() {
                 logLine("🔔 Interrupção (barge-in): $bargeCmd")
                 isSessionActive = true
                 commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+                activeWatchDeadlineMs = commandWindowUntilMs
                 executeClariceCommand(audioUrl, bargeCmd, newGen)
             }
             return
@@ -920,6 +945,7 @@ class WakeWordService : Service() {
             }
             // Renew sliding session window while processing command
             commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+            activeWatchDeadlineMs = commandWindowUntilMs
             logLine("🗣️ Você: $cleaned")
             executeClariceCommand(audioUrl, cleaned, gen)
             return
@@ -929,7 +955,8 @@ class WakeWordService : Service() {
             logLine("🔔 Você: $text")
             isSessionActive = true
             commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
-            updateNotificationText("Clarice ativada — ouvindo você…")
+            activeWatchDeadlineMs = commandWindowUntilMs
+            updateNotificationText("Clarice ativada (Controle ativo) — ouvindo você…")
             broadcastStatus("💬 Clarice ativada — pode falar!", running = true)
             logLine("✨ Clarice (cache local): $WAKE_GREETING_TEXT")
             playCachedWakeGreetingAsync(gen)
@@ -944,6 +971,7 @@ class WakeWordService : Service() {
 
         isSessionActive = true
         commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
+        activeWatchDeadlineMs = commandWindowUntilMs
         logLine("🔔 Você: $inlineCommand")
         executeClariceCommand(audioUrl, inlineCommand, gen)
     }
@@ -1391,6 +1419,7 @@ class WakeWordService : Service() {
     private fun endConversationSession(announce: Boolean) {
         isSessionActive = false
         commandWindowUntilMs = 0L
+        activeWatchDeadlineMs = 0L
         openCommandWindowAfterSpeech = false
         stopPlayback(silent = true)
         if (announce) {
@@ -1533,6 +1562,7 @@ class WakeWordService : Service() {
         isRecording = false
         isServiceRunning = false
         isSessionActive = false
+        activeWatchDeadlineMs = 0L
         stopPlayback(silent = true)
         recordingThread?.interrupt()
         releaseAudioRecorderOnly()
