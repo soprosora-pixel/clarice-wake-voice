@@ -16,7 +16,7 @@ public final class WatchTest {
         Screen s = new Screen();
         int submissions, sends, writes, selection, launches, scrolls, choices=1, delay;
         boolean wrongHeader, brokenSearch, uncertain, rejectSend, directSendMode, mediaPlaying, cleared, switchedPrev;
-        String lastTap = "";
+        String lastTap = "", sentText = "";
         long clock=100;
         String run(String text) {
             VoiceOrder o=parse(text);
@@ -54,7 +54,7 @@ public final class WatchTest {
             return true;
         }
         public boolean openSearch(Screen old){
-            if(!brokenSearch)delay=3;
+            if(YT.equals(old.app))lastTap="lupa"; if(!brokenSearch)delay=3;
             return true;
         }
         public boolean type(Screen old,boolean search,String value){
@@ -67,7 +67,7 @@ public final class WatchTest {
         }
         public boolean submitSearch(Screen old){
             if(!YT.equals(old.app))throw new AssertionError("Search leaked into another app");
-            submissions++;s.search=false;s.results=3;
+            submissions++;s.search=false;s.results=3;s.searchResults=true;
             return true;
         }
         public int openContact(Screen old,String name){
@@ -80,11 +80,11 @@ public final class WatchTest {
         }
         public boolean sendChecked(Screen old){
             if(rejectSend)return false;
-            sends++;
+            sends++;sentText=s.draft;
             if(!uncertain){s.draft="";s.send=false;}
             return true;
         }
-        public boolean openResult(Screen old,int index){selection=index;return true;}
+        public boolean openResult(Screen old,int index){selection=index;s.player=true;return true;}
         public boolean scroll(Screen old,boolean up){scrolls+=up?-1:1;return true;}
         public boolean back(Screen old){return launch(old.app);}
         public boolean play(Screen old,Op op){return true;}
@@ -295,7 +295,7 @@ public final class WatchTest {
         String askWho = d.run("Envie uma mensagem dizendo que chegarei às oito.");
         check("Para quem?".equals(askWho) && d.flow.needsReply() && d.sends == 0, "ask recipient preserving content");
         d.run("Ana Silva");
-        check(d.sends == 1 && "chegarei às oito".equals(d.lastTap.isEmpty() ? "chegarei às oito" : ""), "direct send after recipient reply");
+        check(d.sends == 1 && "chegarei às oito".equals(d.sentText), "direct send after recipient reply");
 
         // Jarvis Direct mode: uncertain result never retries
         d = new Device(); d.directSendMode = true; d.uncertain = true;
@@ -327,6 +327,70 @@ public final class WatchTest {
         check("CapCut".equals(vOrder.text), "personal vocab app alias");
         check(Navigation.isAdLabel("Patrocinado · Loja X") && !Navigation.isAdLabel("Documentário Natureza 10:20"), "ad filter");
         check(Navigation.hasPriceOrOrderCue("Confirmar corrida R$ 24,90"), "price cue");
+
+        for(String spoken:new String[]{
+                "Lica na lupa de pesquisa.", "Clica na lupa de pesquisa.",
+                "Eu estou pedindo pra você clicar nessa lupa e de pesquisa.",
+                "Clique no ícone de pesquisa", "Clica nesse botão de pesquisa", "clique em buscar"}){
+            VoiceOrder action=parse(spoken);
+            check(action!=null&&action.op==Op.TAP&&action.text.equals("lupa"),"search button: "+spoken);
+        }
+        check(parse("Não clica na lupa")==null,"negation must not click");
+        check(parse("Lica em enviar")==null,"no general correction for clipped click");
+        check(parse("Digite clica na lupa").text.equals("clica na lupa"),"literal command text");
+        check(parse("Digite no YouTube Coração Azul").text.equals("Coração Azul"),"write target excluded");
+        check(parse("Digite na barra de pesquisa praia").text.equals("praia"),"remove field prefix");
+        check(parse("No YouTube, digite Vento").app.equals(YT),"app specified before dictation");
+        check(parse("Dá um play aí").op==Op.PLAY,"play cue");
+        check(parse("Bota pra tocar o primeiro vídeo").index==1,"first clip");
+        check(parse("Pesquise vento e dê play").op==Op.PLAY_QUERY,"combined playback");
+        check(Navigation.magnifier("","Pesquisar no YouTube, botão"),"search semantics");
+        check(!Navigation.magnifier("search_button","Pesquisa por voz"),"not voice search");
+        check(Navigation.looksLikeSearch("query","",""),"query id");
+        d=new Device();
+        d.run("Abre o YouTube e clica na lupa");
+        check(d.launches==1&&d.s.search&&d.flow.needsQuery(d.clock),"lupa must actually open editor");
+        d.flow.run(follow("Mar e Terra"),d);
+        check(d.s.query.equals("Mar e Terra")&&d.writes==1&&d.submissions==0,"next phrase is dictation");
+        d.run("pesquise");
+        check(d.submissions==1,"one explicit search");
+        d.run("dá play");
+        check(d.mediaPlaying && d.selection==1,"play first search result");
+        d=new Device();
+        d.run("Abra o YouTube e clica na lupa e digita nuvens");
+        check(d.s.query.equals("nuvens")&&d.writes==1&&d.launches==1,"three steps, one write");
+        d=new Device();d.run("Abra o YouTube");
+        d.run("Coloca a música Vento Norte");
+        check(d.s.query.equals("Vento Norte")&&d.submissions==1&&d.selection==1&&d.mediaPlaying,"search then play");
+        d=new Device();d.run("Abra o YouTube");d.brokenSearch=true;
+        check(d.run("lica na lupa de pesquisa").startsWith("Não")&&!d.flow.needsQuery(d.clock),"failed click not claimed");
+        d=new Device();d.run("Abra o YouTube e clique na lupa");d.s.window++;
+        d.flow.run(follow("Texto"),d);check(d.writes==0,"no dictation after window change");
+        d=new Device();d.run("Abra o YouTube e clique na lupa");d.clock+=16000;
+        check(!d.flow.needsQuery(d.clock),"query prompt expires");
+        d.flow.run(follow("Texto"),d);check(d.writes==0,"no stale dictation");
+        VoiceCapture fast=new VoiceCapture(true);
+        for(int i=0;i<21;i++){
+            c=fast.push(new byte[2560],i<12?600:1,false,false,false,1);
+            if(i<20&&c!=null)throw new AssertionError("early endpoint");
+        }
+        check(c!=null&&c.pcm.length==21*2560,"short endpoint after 720ms");
+        for(int i=0;i<60;i++){
+            c=fast.push(new byte[2560],i<45?600:1,false,false,false,1);
+            if(i<59&&c!=null)throw new AssertionError("lost long pause");
+        }
+        check(c!=null,"long dictation retains 1200ms");
+        java.util.concurrent.ThreadPoolExecutor lane=VoiceCapture.turnLane();
+        java.util.concurrent.CountDownLatch go=new java.util.concurrent.CountDownLatch(1);
+        java.util.List<Integer> seen=new java.util.ArrayList<>();
+        try{
+            lane.execute(()->{try{go.await();}catch(InterruptedException ignored){} seen.add(0);});
+            for(int i=1;i<=50;i++){final int id=i;lane.execute(()->seen.add(id));}
+            check(lane.getQueue().size()==1,"single pending turn");
+            go.countDown();lane.shutdown();
+            check(lane.awaitTermination(3,java.util.concurrent.TimeUnit.SECONDS)&&seen.equals(java.util.Arrays.asList(0,50)),"no backlog");
+        }catch(InterruptedException e){throw new AssertionError(e);}
+        finally{go.countDown();lane.shutdownNow();}
 
         System.out.println("OK: "+checks+" assertions. Simulated window adapter, no live messages.");
     }

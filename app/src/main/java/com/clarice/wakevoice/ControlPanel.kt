@@ -43,7 +43,7 @@ class ControlPanel(private val host: MainActivity) {
 
     fun show() {
         val sttLabel = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) "Híbrido (Android + Whisper)" else "Atual (Gateway)"
-        val sendLabel = if (PhoneDirectory.isDirectSendEnabled(host)) "Direto (Jarvis 1.7)" else "Confirmação (1.6)"
+        val sendLabel = if (PhoneDirectory.isDirectSendEnabled(host)) "Direto (Jarvis 1.8)" else "Confirmação (1.6)"
         val options = arrayOf(
             "Testar na tela",
             "Interpretar uma frase",
@@ -57,7 +57,7 @@ class ControlPanel(private val host: MainActivity) {
             "Ensaio / Instrumentação",
             "Como comandar"
         )
-        AlertDialog.Builder(host).setTitle("Testes e apps • 1.7")
+        AlertDialog.Builder(host).setTitle("Testes e apps • 1.8")
             .setItems(options) { _, i -> when (i) {
                 0 -> testScreen()
                 1 -> parseExample()
@@ -74,12 +74,12 @@ class ControlPanel(private val host: MainActivity) {
                     .setNegativeButton("Cancelar", null).show()
                 8 -> voiceLab()
                 9 -> instrumentationDialog()
-                else -> AlertDialog.Builder(host).setTitle("Comandos de voz (Jarvis 1.7)")
-                    .setMessage("Comece com “Oi Clarice” e continue falando naturalmente na sessão ativa.\n\n" +
+                else -> AlertDialog.Builder(host).setTitle("Comandos de voz (Jarvis 1.8)")
+                    .setMessage("Diga “Oi Clarice”. Quando aparecer o indicador verde FALE, diga a próxima ordem. Diga “Clarice, para” para cancelar.\n\n" +
                        "• Abrir apps: “Abre o zap pra mim”, “Abra o YouTube e clique na lupa”, “Volte para o aplicativo anterior”.\n\n" +
-                       "• YouTube: “Pesquise vídeos de natureza”, “Abra o segundo vídeo”, “Dá play”, “Pausa”, “Próximo vídeo”, “Desce a tela”.\n\n" +
+                       "• YouTube: “Clica na lupa de pesquisa”, “Digite Aurora Boreal”, “Pesquise”, “Coloca a música Sol”, “Abra o segundo vídeo”, “Dá play”, “Pausa”, “Próximo vídeo”, “Desce a tela”.\n\n" +
                        "• WhatsApp e Telegram:\n" +
-                       "  - Envio direto (1.7): “Envie um oi para Ana Silva”. Confira o modo em Testes e apps se preferir pedir “confirmo o envio” (modo 1.6).\n" +
+                       "  - Envio direto (1.8): “Envie um oi para Ana Silva”. Confira o modo em Testes e apps se preferir pedir “confirmo o envio” (modo 1.6).\n" +
                        "  - Só digitar / rascunho: “Digite boa tarde, mas não envie”, “Digite no WhatsApp boa tarde sem enviar”, “Deixe como rascunho”.\n\n" +
                        "• Outros apps e internet: “Abra o navegador e pesquise o clima de amanhã”, “O que aparece na minha tela?”, “Mostre os botões”, “Toque em ...”.\n\n" +
                        "• Proteção: Exclusões e compras nunca são executadas sozinhas. Diga “Clarice, para”, “Cancela” ou “Deixa pra lá” a qualquer momento.")
@@ -101,7 +101,7 @@ class ControlPanel(private val host: MainActivity) {
     }
 
     private fun toggleSendMode() {
-        val modes = arrayOf("Jarvis Direto (1.7 • envia ordem completa inequívoca)", "Clássico (1.6 • sempre pede 'confirmo o envio')")
+        val modes = arrayOf("Jarvis Direto (1.8 • envia ordem completa inequívoca)", "Clássico (1.6 • sempre pede 'confirmo o envio')")
         val cur = if (PhoneDirectory.isDirectSendEnabled(host)) 0 else 1
         AlertDialog.Builder(host).setTitle("Modo de envio de mensagens")
             .setSingleChoiceItems(modes, cur) { dlg, which ->
@@ -170,7 +170,7 @@ class ControlPanel(private val host: MainActivity) {
             } else {
                 append("Inicie a escuta para coletar diagnóstico ao vivo.\n\n")
             }
-            append("=== ÚLTIMOS TURNOS (EM MEMÓRIA) ===\n")
+            append("TURNOS • tempo após captura (sem a pausa final da fala)\n")
             if (traces.isEmpty()) {
                 append("Nenhum turno registrado ainda.")
             } else {

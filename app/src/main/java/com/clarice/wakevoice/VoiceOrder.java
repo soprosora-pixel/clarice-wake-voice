@@ -26,7 +26,7 @@ public final class VoiceOrder {
     public enum Op {
         OPEN, SEARCH, SUBMIT, CONTACT, WRITE, SEND, CONFIRM, CANCEL, READ, RESULT,
         DOWN, UP, BACK, PAUSE, PLAY, NEXT, PREV, HELP, LAUNCH, TAP, HOME, LIST, INTERNET, FOLLOW,
-        PREV_APP, CORRECT, CLEAR_TEXT, DANGEROUS
+        PREV_APP, CORRECT, CLEAR_TEXT, DANGEROUS, PLAY_QUERY, ASK_TEXT, ASK_ACTION
     }
     public final Op op;
     public final String app, who, text;
@@ -63,7 +63,7 @@ public final class VoiceOrder {
     private static final Pattern CONTACT = Pattern.compile("^(?:(?:"+SEND+"\\s+(?:"+MSG+"\\s+)?|"
             +"(?:abr[ae]|abrir)\\s+(?:(?:a|o)\\s+)?(?:conversa|chat)\\s+)(?:"
             +IN+CHAT+"\\s+)?(?:"+TO+"|(?:com o|com a|com|do|da|de)\\s+))(.+)$",FLAGS);
-    private static final Pattern RESULT = Pattern.compile("^(?:abr[ae]|abrir|toca|toque|selecion[ae]|selecionar|clica|clique|reproduz[ae]?|coloc[ae]|coloque|d[aá] play|escolh[ae])"
+    private static final Pattern RESULT = Pattern.compile("^(?:abr[ae]|abrir|toca|toque|selecion[ae]|selecionar|clica|clique|reproduz[ae]?|coloc[ae]|coloque|d[aáêe] (?:o )?play|escolh[ae]|p[oõ]e|ponha|bota|bote)"
             +"\\s+(?:(?:em|o|no|na|a)\\s+)?(?:(?:v[ií]deo|resultado|item|m[uú]sica|op[cç][aã]o)\\s+)?"
             +"(?:n[uú]mero\\s+)?(primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|quint[oa]|sext[oa]|um|dois|tr[eê]s|quatro|cinco|seis|[1-6])"
             +"(?:[oºª°])?(?:\\s+(?:resultado|item|v[ií]deo|m[uú]sica|op[cç][aã]o))?(?:\\s+(?:do|no)\\s+"+YOU+")?$", FLAGS);
@@ -74,11 +74,11 @@ public final class VoiceOrder {
 
     private static final Pattern CHAIN = Pattern.compile("^"+OPEN+"("+YOU+"|"+CHAT+")"
             +"[.,:;! ]+(?:(?:e|agora|depois|em seguida|por favor)\\s*,?\\s+){0,3}"
-            +"((?:"+SEND+"|"+SEARCH+"|digite|digita|escreva|escreve|cliqu(?:e|a)|toqu(?:e|a)|apert(?:e|a)|selecion(?:e|a)|abr(?:e|a)|rol(?:e|a)|desc(?:e|a)|sob(?:e|a)|paus(?:e|a)|continu(?:e|a)|d[aá]\\s+play|play|mostr(?:e|a)|list(?:e|a)|apagu(?:e|a)|exclu(?:a|i)|delet(?:e|a)|limp(?:e|a))\\b.*)$",FLAGS);
+            +"((?:"+SEND+"|"+SEARCH+"|digite|digita|escreva|escreve|clique|clica|clicar|toque|toca|bota|coloca|coloque|reproduza|ponha|põe|apert(?:e|a)|selecion(?:e|a)|abr(?:e|a)|rol(?:e|a)|desc(?:e|a)|sob(?:e|a)|paus(?:e|a)|continu(?:e|a)|d[aá]\\s+play|play|mostr(?:e|a)|list(?:e|a)|apagu(?:e|a)|exclu(?:a|i)|delet(?:e|a)|limp(?:e|a))\\b.*)$",FLAGS);
 
     private static final Pattern GENERIC_CHAIN = Pattern.compile("^"+OPEN+"([^.,:;!]{2,40}?)"
             +"\\s*(?:,|\\be\\b|\\bdepois\\b|\\bem\\s+seguida\\b|\\bagora\\b)\\s*"
-            +"((?:"+SEARCH+"|digite|digita|escreva|escreve|cliqu(?:e|a)|toqu(?:e|a)|apert(?:e|a)|selecion(?:e|a)|rol(?:e|a)|desc(?:e|a)|sob(?:e|a)|mostr(?:e|a)|apagu(?:e|a)|exclu(?:a|i)|delet(?:e|a)|limp(?:e|a))\\b.*)$",FLAGS);
+            +"((?:"+SEARCH+"|digite|digita|escreva|escreve|clique|clica|clicar|toque|toca|bota|coloca|coloque|reproduza|ponha|põe|apert(?:e|a)|selecion(?:e|a)|rol(?:e|a)|desc(?:e|a)|sob(?:e|a)|mostr(?:e|a)|apagu(?:e|a)|exclu(?:a|i)|delet(?:e|a)|limp(?:e|a))\\b.*)$",FLAGS);
 
     private static final Pattern BODY_FIRST = Pattern.compile("^(?:"+SEND+"|d[aeáê])\\s+(?:(?:no|pelo)\\s+"+CHAT+"\\s+)?"
             +"(.+?)\\s+(?:para|pra|pro|ao|à)\\s+(?:(?:o|a)\\s+)?(.+)$",FLAGS);
@@ -117,6 +117,8 @@ public final class VoiceOrder {
             case SEND:return who.isEmpty()?"Revisar mensagem":appName(app)+" • destinatário reconhecido";
             case CONTACT:return appName(app)+" • procurar conversa";
             case SEARCH:return "Pesquisa reconhecida";
+            case PLAY_QUERY:return "Pesquisar e reproduzir";
+            case ASK_ACTION:case ASK_TEXT:return "Completar pedido";
             case LAUNCH:case OPEN:return next != null ? "Sequência em " + (app.isEmpty() ? text : appName(app)) : "Abertura de aplicativo";
             case WRITE:return "Digitação reconhecida";
             case CONFIRM:return "Conferir autorização de envio";
@@ -153,6 +155,30 @@ public final class VoiceOrder {
     private static String stripNoSendTail(String raw) {
         return NO_SEND_PATTERN.matcher(raw.trim()).replaceFirst("").trim();
     }
+    // Only repair a clipped first consonant for an unambiguous search affordance.
+    // Never "repair" names, messages, destructive actions or spoken confirmations.
+    private static final Pattern FIND_BOX = Pattern.compile(
+        "^(?:(?:eu )?(?:(?:estou|to) (?:te )?pedindo|pedi|quero)(?: (?:pra|para|que))?(?: voce| voce ir| tu)? )?"
+        +"(?:(?:clique|clica|clicar|lica|lique|toque|toca|tocar|aperta|aperte|pressione|abra|abre|abrir|ir|vai) )?"
+        +"(?:(?:ai |la )?(?:em|na|no|nesse|nessa|esta|essa|esse|o|a|em cima da) )?"
+        +"(?:icone (?:da |de )?|botao (?:da |de )?)?"
+        +"(?:lupa(?: (?:e )?(?:da |de |para )?(?:pesquisa|pesquisar|busca|buscar))?|barra (?:da |de )?(?:pesquisa|busca)|campo (?:da |de )?(?:pesquisa|busca))"
+        +"(?: (?:no|do) you ?tube)?(?: por favor)?$");
+    private static final Pattern YT_WRITE = Pattern.compile(
+        "^(?:(?:no|pelo) ("+YOU+")[, ]+)?(?:digit[ae]|digitar|escrev[ae]|escrever)"
+        +"(?: (?:no|pelo) ("+YOU+"))?(?: (?:na|no|nessa|nesse) (?:barra|campo|caixa|lupa)(?: (?:de |da )?(?:pesquisa|busca))?)?"
+        +"(?: (?:no|do) ("+YOU+"))?(?:[: ,]+(.+))?$", FLAGS);
+    private static final Pattern MUSIC = Pattern.compile(
+        "^(?:(?:no|pelo) ("+YOU+")[, ]+)?(?:coloca|coloque|bota|bote|p[oõ]e|ponha|toca|toque|reproduz|reproduza|d[aáêe] (?:o )?play (?:em|na|no))"
+        +" (?:(?:a|o|uma|um) )?(?:m[uú]sica|v[ií]deo)(?: (?:chamad[ao]|com o nome|de nome))?[, :]+(.+)$", FLAGS);
+    static boolean isSearchTarget(String text){
+        return labelKey(text).matches("lupa|pesquisa|pesquisar|busca|buscar|search|lupa de pesquisa|lupa de busca|barra de pesquisa");
+    }
+    static boolean needsLocalHelp(String raw){
+        String t=labelKey(raw);
+        return t.matches("(?:(?:agora|por favor|pode) )?(?:clique|clica|clicar|lica|digite|digita|digitar|role|rola|toque|aperte|aperta|pesquise|pesquisa|selecione|manda abrir|da play|de play)(?: .*)?");
+    }
+    static VoiceOrder clarification(){return simple(Op.ASK_ACTION);}
     static VoiceOrder parse(String input) {
         String raw = Normalizer.normalize(input,Normalizer.Form.NFC).trim().replaceAll("\\s+"," ");
         if (raw.length()>1600) return null;
@@ -162,6 +188,23 @@ public final class VoiceOrder {
         String k=key(s);
         if(k.matches("pare|para|parar|cancela|cancelar|cancele|deixa pra la|deixa para la|nao envie|nao envia|nao mande|nao manda|cancela o envio|esquece|esquece isso")) return simple(Op.CANCEL);
         if(k.equals("confirmo o envio") && key(input).replaceFirst("[.!?]+$","").matches("(?:(?:oi )?clarice[, ]+)?confirmo o envio")) return simple(Op.CONFIRM);
+        String label=labelKey(s);
+        if(label.matches("(?:da|de|aperta|aperte|clica|clique|toca|toque) (?:um |no |o )?play(?: ai| agora)?"))
+            return simple(Op.PLAY);
+        if(label.matches("(?:clica|clique|lica|toque|toca|abre|abra|aperte|aperta) (?:na |no |nessa |nesse |em )?(?:icone|botao) (?:de |da )?(?:pesquisa|pesquisar|busca|buscar)"))
+            return new VoiceOrder(Op.TAP,"","","lupa",0,false,false,null);
+        Matcher tapThenType=Pattern.compile("^(.{1,86}?)\\s+e\\s+((?:digit[ae]|escrev[ae]|pesquis[ae]|busc[ae]|busque) .+)$",FLAGS).matcher(s);
+        if(tapThenType.matches() && FIND_BOX.matcher(labelKey(tapThenType.group(1))).matches()){
+            VoiceOrder tail=parse(tapThenType.group(2));
+            if(tail!=null&&tail.next==null&&(tail.op==Op.WRITE||tail.op==Op.SEARCH)&&tail.app.isEmpty())
+                return new VoiceOrder(Op.TAP,"","","lupa",0,false,false,tail);
+        }
+        if(FIND_BOX.matcher(label).matches())
+            return new VoiceOrder(Op.TAP,label.matches(".* (?:do|no) you ?tube$")?YT:"","","lupa",0,false,false,null);
+        if(label.matches("(?:clicar|clique|clica|toca|toque|aperta|aperte|abre|abra) (?:na |no |em |o |a |botao )?(?:busca|pesquisa|pesquisar|buscar)"))
+            return new VoiceOrder(Op.TAP,"","","lupa",0,false,false,null);
+        if(label.matches("(?:(?:da|de|aperta|aperte|clica|clique|toque|toca|pressione|coloca|coloque) )?(?:(?:o|no|em) )?(?:botao de )?play(?: (?:no |o )?(?:video|musica))?|reproduzir|reproduza o video|toca o video"))
+            return simple(Op.PLAY);
         if(k.matches(SEARCH+"|confirmar pesquisa|confirma a pesquisa|confirme a pesquisa|pesquisar agora")) return simple(Op.SUBMIT);
 
         if(DESTRUCTIVE.matcher(s).find()) {
@@ -217,6 +260,21 @@ public final class VoiceOrder {
             return writeOnly("", "", bodyOnly);
         }
 
+        Matcher writing=YT_WRITE.matcher(raw);
+        if(writing.matches()){
+            String body=writing.group(4);
+            boolean yt=writing.group(1)!=null||writing.group(2)!=null||writing.group(3)!=null;
+            boolean box=k.matches(".* (?:na|no|nessa|nesse) (?:barra|campo|caixa|lupa)\\b.*");
+            if(yt||box||body==null){
+                if(body==null||labelKey(body).isEmpty())
+                    return new VoiceOrder(Op.ASK_TEXT,yt?YT:"","","",0,false,false,null);
+                if(!yt && body.matches("(?iu).*\\s+no "+YOU+"[.!?]*$")){
+                    yt=true;
+                    body=body.replaceFirst("(?iu)\\s+no "+YOU+"[.!?]*$","").trim();
+                }
+                return writeOnly(yt?YT:"","",stripNoSendTail(body.trim()));
+            }
+        }
         Matcher chatText=Pattern.compile("^(?:(?:no|pelo) ("+CHAT+")[, :]+(?:digit[ae]|escrev[ae]|diga|digitar)|(?:digit[ae]|escrev[ae]|diga|digitar) (?:no|pelo) ("+CHAT+"))[, :]+(?:a mensagem[, :]+)?(.+)$",FLAGS).matcher(raw);
         if(chatText.matches()){
             String pkg=chatTarget(chatText.group(1)==null?chatText.group(2):chatText.group(1));
@@ -247,7 +305,7 @@ public final class VoiceOrder {
         if(k.matches("(?:abr[ae]|abrir|inici[ae]|vai (?:pro|para o)|entr[ae] no) (?:o )?(?:"+YOU+"|"+ZAP+")"))
             return new VoiceOrder(Op.OPEN, k.matches(".*"+YOU)?YT:WA,"","",0,false,false,null);
 
-        Matcher m=RESULT.matcher(s);
+        Matcher m=RESULT.matcher(s.replaceFirst("(?iu)^(?:bota|coloca|p[oõ]e) (?:pra|para) (?:tocar|reproduzir) ","abra "));
         if(m.matches()){
             String n=key(m.group(1));
             String[] nums={"","primeir|um","segund|dois","terceir|tres","quart|quatro","quint|cinco","sext|seis"};
@@ -255,6 +313,14 @@ public final class VoiceOrder {
             if(i==nums.length)i=Integer.parseInt(n);
             String targetApp = key(s).matches(".*\\b"+YOU+"\\b.*") ? YT : "";
             return new VoiceOrder(Op.RESULT,targetApp,"","",i,false,false,null);
+        }
+        Matcher song=MUSIC.matcher(s);
+        if(song.matches()){
+            String term=song.group(2).trim();
+            String cleaned=stripApp(term,YOU);
+            String pkg=song.group(1)!=null||!term.equals(cleaned)?YT:"";
+            if(!cleaned.isEmpty())
+                return new VoiceOrder(Op.PLAY_QUERY,pkg,"",cleaned,0,false,false,null);
         }
         m=TAP.matcher(s);
         if(m.matches())return new VoiceOrder(Op.TAP,"","",m.group(1).trim(),0,false,false,null);
@@ -293,6 +359,8 @@ public final class VoiceOrder {
         m=Pattern.compile("^(?:s[oó]\\s+)?(?:digit[ae]|digitar|escrev[ae]|escrever|coloca no campo|preencha o campo|deix[ae]\\s+como\\s+rascunho)(?:\\s+(?:a mensagem|o texto|esse texto))?[, :]+(.+)$",FLAGS).matcher(raw);
         if(m.matches()){
             String typed = stripNoSendTail(m.group(1).trim());
+            if(typed.matches("(?iu).+\\s+no "+YOU+"[.!?]*$"))
+                return writeOnly(YT,"",typed.replaceFirst("(?iu)\\s+no "+YOU+"[.!?]*$","").trim());
             return writeOnly("", "", typed);
         }
 
@@ -306,6 +374,9 @@ public final class VoiceOrder {
                 if(!term.equals(trimmed)){app=a.equals(YOU)?YT:a.equals(TG_WORD)?TG:WA;term=trimmed;}
             }
             term=term.replaceFirst("(?iu)^(?:por\\s+)?(?:(?:a|o|uma?|um)\\s+)?(?:m[uú]sica|v[ií]deo)(?:\\s+(?:chamad[oa]|com o nome))?\\s+","");
+            String play=term.replaceFirst("(?iu)\\s+e\\s+(?:d[aáêe] (?:o )?play|reproduza|bota pra tocar)$","").trim();
+            if(!term.equals(play)&&(app.isEmpty()||YT.equals(app)))
+                return new VoiceOrder(Op.PLAY_QUERY,app,"",play,0,false,false,null);
             return new VoiceOrder(Op.SEARCH,app,"",term.trim(),0,false,false,null);
         }
         m=LAUNCH.matcher(openStripped);

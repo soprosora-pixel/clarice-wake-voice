@@ -8,6 +8,16 @@ import java.util.ArrayDeque;
 public final class VoiceCapture {
     private static final int BYTES_MS=32;
     private static final int PRE=480*BYTES_MS, END=1200*BYTES_MS, OVERLAP_END=960*BYTES_MS;
+    private final boolean quick;
+    public VoiceCapture(){this(false);}
+    public VoiceCapture(boolean quick){this.quick=quick;}
+    public boolean draining(){return drain;}
+    // Bound outstanding work: one running turn and only the most recent pending one.
+    public static java.util.concurrent.ThreadPoolExecutor turnLane(){
+        return new java.util.concurrent.ThreadPoolExecutor(1,1,0L,java.util.concurrent.TimeUnit.MILLISECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+            new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    }
     private static final int MAX=14400*BYTES_MS;
     public static final class Clip {
         public final byte[] pcm;
@@ -67,7 +77,8 @@ public final class VoiceCapture {
             }else quiet+=bytes;
         }
         overlap|=playing;local|=playing&&speakingLocally;
-        boolean complete=quiet>=(overlap?OVERLAP_END:END);
+        int end=quick&&voiced<=3200*BYTES_MS?720*BYTES_MS:END;
+        boolean complete=quiet>=(overlap?OVERLAP_END:end);
         if(!complete && audio.size()<MAX)return null;
         Clip result=null;
         if(voiced>=(overlap?240:160)*BYTES_MS)

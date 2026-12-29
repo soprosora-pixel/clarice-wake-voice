@@ -115,4 +115,56 @@ public final class AndroidWindowTest {
             assertFalse(screen().screen.composer);
         }finally{inst.runOnMainSync(activity::finish);}
     }
+    // Real views in the test app, with a synthetic search panel and no account.
+    @Test public void searchAndTypeOnly(){
+        ui=inst.getUiAutomation();
+        activity=(MainActivity)inst.startActivitySync(new Intent(inst.getTargetContext(),MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            inst.runOnMainSync(()->{
+                LinearLayout layout=new LinearLayout(activity);
+                layout.setOrientation(LinearLayout.VERTICAL);
+                Button icon=new Button(activity);
+                icon.setContentDescription("Pesquisar no YouTube, botão");
+                layout.addView(icon,-1,dp(48));
+                field=new EditText(activity);
+                field.setVisibility(android.view.View.GONE);
+                field.setHint("Pesquisar no YouTube");
+                field.setShowSoftInputOnFocus(false);
+                layout.addView(field,-1,dp(56));
+                icon.setOnClickListener(v->{taps.incrementAndGet();field.setVisibility(android.view.View.VISIBLE);field.requestFocus();});
+                activity.setContentView(layout);
+            });
+            inst.waitForIdleSync();SystemClock.sleep(650);
+            Adapter a=new Adapter(){
+                @Override public WatchFlow.Screen read(){return panel().screen;}
+                Page panel(){
+                    AccessibilityNodeInfo r=ui.getRootInActiveWindow();
+                    assertNotNull(r);
+                    assertEquals(activity.getPackageName(),String.valueOf(r.getPackageName()));
+                    r.refresh();
+                    Page p=new Page(dp(112));p.screen.app=YT;p.screen.window=r.getWindowId();
+                    return ClariceWatchService.scan(p,r);
+                }
+                @Override public boolean openSearch(WatchFlow.Screen s){
+                    AccessibilityNodeInfo n=panel().magnifier;
+                    return n!=null&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                }
+                @Override public boolean type(WatchFlow.Screen s, boolean searching, String value){
+                    assertTrue(searching);
+                    AccessibilityNodeInfo n=panel().search;
+                    assertNotNull(n);
+                    Bundle b=new Bundle();
+                    b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);
+                    return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b);
+                }
+            };
+            WatchFlow w=new WatchFlow();
+            assertEquals("Pesquisa aberta.",w.run(parse("Lica na lupa de pesquisa"),a));
+            assertEquals("Texto digitado na pesquisa.",w.run(parse("Digite no YouTube Aurora Boreal"),a));
+            inst.waitForIdleSync();
+            assertEquals(1,taps.get());
+            inst.runOnMainSync(()->assertEquals("Aurora Boreal",field.getText().toString()));
+        }finally{inst.runOnMainSync(activity::finish);}
+    }
 }

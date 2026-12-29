@@ -61,12 +61,15 @@ final class Navigation {
     }
     static boolean looksLikeSearch(String rid,String desc,String hint) {
         String a=key(desc+" "+hint);
-        return rid.contains("search") || rid.contains("pesquisa") ||
+        return rid.contains("search") || rid.contains("pesquisa") || rid.contains("query") ||
             a.matches("^(?:pesquis|busc|procur|search).*")||
             (a.contains("meta ai")&&(a.contains("pesquis")||a.contains("busc")));
     }
     static boolean magnifier(String rid,String desc){
-        return rid.matches("menuitem_search|search|search_button|search_icon|action_search|search_bar|search_box|search_text|search_container|search_bar_container|search_bar_inner_layout|search_bar_text|menu_search|toolbar_search|search_hint|search_view|search_src_text")
+        String d=labelKey(desc);
+        if(d.matches(".*\\b(?:voz|voice|microfone|microphone|limpar|clear|historico|history|cancelar)\\b.*"))return false;
+        if(d.matches("(?:botao |icone (?:de |da )?)?(?:pesquisar|pesquisa|busca|buscar|search|lupa)(?: no youtube| youtube| on youtube)?(?: botao)?"))return true;
+        return rid.matches("youtube_search_button|search_action|search_button_view|search_button_container|menuitem_search|search|search_button|search_icon|action_search|search_bar|search_box|search_text|search_container|search_bar_container|search_bar_inner_layout|search_bar_text|menu_search|toolbar_search|search_hint|search_view|search_src_text")
             ||key(desc).matches("(pesquisar|pesquisa|buscar|search|procurar)( no youtube| no whatsapp| no telegram| no instagram| aqui| on youtube| youtube| in whatsapp)?")
             ||key(desc).matches("(pergunte|perguntar).*meta ai.*(pesquis|busc).*");
     }
@@ -77,12 +80,12 @@ final class Navigation {
     }
     static boolean isPlayerPlayControl(String rid,String desc){
         String d=key(desc);
-        return d.matches("^(?:reproduzir|reproduzir video|tocar|play|play video|continuar|retomar)$")
+        return labelKey(d).matches("(?:reproduzir|reproduzir o? ?video|tocar|play|play video|continuar|retomar)(?: botao)?")
             || (rid.contains("play_pause") && d.contains("reproduzir"));
     }
     static boolean isPlayerPauseControl(String rid,String desc){
         String d=key(desc);
-        return d.matches("^(?:pausar|pausar video|pause|pause video)$")
+        return labelKey(d).matches("(?:pausar|pausar o? ?video|pause|pause video)(?: botao)?")
             || (rid.contains("play_pause") && d.contains("pausar"));
     }
     static boolean isPlayerNextControl(String rid,String desc){

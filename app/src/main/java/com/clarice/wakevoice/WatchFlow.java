@@ -7,7 +7,7 @@ public final class WatchFlow {
     public static final class Screen {
         public String app = "", title = "", draft = "", query = "", shape = "", summary = "";
         public int window, results;
-        public boolean search, magnifier, composer, send, scroll, other, focused, playing;
+        public boolean search, magnifier, composer, send, scroll, other, focused, playing, player, searchResults;
         public int buttons;
         public String unavailable="";
     }
@@ -59,10 +59,23 @@ public final class WatchFlow {
         }
     }
     private volatile Follow follow;
+    private volatile Screen awaitingQuery;
+    private volatile long queryUntil;
+    public boolean needsQuery(long now){return awaitingQuery!=null&&now<queryUntil;}
+    private void expectQuery(Screen s, Ui ui){
+        queryUntil=ui.now()+15000;
+        Screen prompt=new Screen();
+        prompt.app=s.app;prompt.window=s.window;prompt.search=s.search;prompt.query=s.query;
+        awaitingQuery=prompt;
+    }
+    private static boolean sameSearch(Screen a,Screen b){
+        return a!=null&&YT.equals(a.app)&&a.app.equals(b.app)&&a.window==b.window
+            &&a.search&&b.search&&a.query.equals(b.query);
+    }
     public boolean needsReply(){return follow!=null;}
     public boolean expectsName(){Follow f=follow;return f!=null&&!f.text.isEmpty();}
     public boolean expecting(){return needsReply()||awaiting();}
-    public void clear(){pending.set(null);follow=null;}
+    public void clear(){pending.set(null);follow=null;awaitingQuery=null;}
     public boolean awaiting(){return pending.get()!=null;}
     private interface Condition { boolean met(Screen s); }
     private Screen await(Ui ui, int ms, Condition test) {
@@ -84,12 +97,35 @@ public final class WatchFlow {
             s.scroll?"uma lista que pode rolar":"a janela, sem controles reconhecíveis";
         return "No "+nameOf(s)+" vejo "+part+".";
     }
+    private static final String RESULTS="Vejo os resultados no YouTube.";
+    private Screen readySearch(Ui ui,Screen initial){
+        if(initial.search)return initial;
+        final String pkg=initial.app;
+        Screen base=initial;
+        if(!base.magnifier&&YT.equals(pkg)){
+            // Wait for the toolbar after launch, without clicking stale nodes.
+            base=await(ui,1300,x->!pkg.equals(x.app)||x.magnifier||x.search);
+            if(base==null||!pkg.equals(base.app))return null;
+            if(base.search)return base;
+        }
+        if(!ui.openSearch(base))return null;
+        Screen field=await(ui,2400,x->x.search||(!x.app.isEmpty()&&!pkg.equals(x.app)));
+        return field!=null&&pkg.equals(field.app)&&field.search?field:null;
+    }
+    private String searchBox(Ui ui,Screen s,boolean ask){
+        if(!s.other&&!allowed(s.app))return unavailable(s);
+        ui.progress("Localizando a lupa");
+        Screen field=readySearch(ui,s);
+        if(field==null)return "Não encontrei um campo de pesquisa acessível.";
+        if(YT.equals(field.app))expectQuery(field,ui);
+        return ask?"O que devo digitar?":"Pesquisa aberta.";
+    }
     private String submit(Ui ui, Screen s) {
         if(s.query.trim().isEmpty())return "Qual vídeo devo pesquisar?";
         ui.progress("Confirmando pesquisa");
         if(!ui.submitSearch(s)) return "Preenchi a pesquisa. Não encontrei como confirmar nesse teclado.";
         Screen result=await(ui,4000,x->YT.equals(x.app) && !x.search && x.results>0);
-        return result!=null ? "Vejo os resultados no YouTube." : "Pedi a busca. Não consegui conferir os resultados.";
+        return result!=null ? RESULTS : "Pedi a busca. Não consegui conferir os resultados.";
     }
     private String search(Ui ui, Screen current, String query, boolean runSearch, String contact) {
         if(query.trim().isEmpty())return "O que devo pesquisar?";
@@ -102,18 +138,24 @@ public final class WatchFlow {
         }
         if(!current.search){
             ui.progress("Localizando a pesquisa");
-            String currentShape=current.shape;
-            if(YT.equals(pkg) && !current.magnifier && runSearch && ui.searchVideo(current,query)){
-                Screen found=await(ui,4500,x->YT.equals(x.app)&&!x.search&&x.results>0&&!x.shape.equals(currentShape));
-                return found!=null?"A busca do YouTube abriu com opções de vídeo.":"Pedi a busca ao YouTube. Confira a tela.";
+            Screen field=readySearch(ui,current);
+            if(field==null){
+                // Only an explicit search can fall back to the app search intent.
+                Screen fresh=ui.read();
+                if(runSearch&&YT.equals(pkg)&&pkg.equals(fresh.app)&&!fresh.search&&ui.searchVideo(fresh,query)){
+                    Screen found=await(ui,3900,x->YT.equals(x.app)&&!x.search&&x.results>0&&x.searchResults);
+                    return found!=null?RESULTS:"Pedi a busca. Não confirmei os resultados.";
+                }
+                return "Não consegui abrir o campo de pesquisa.";
             }
-            if(!ui.openSearch(current))return "Não localizei a lupa. Abra a busca e repita o pedido.";
-            current=await(ui,3000,s->pkg.equals(s.app)&&s.search);
-            if(current==null)return "A busca não apareceu. Não digitei em outro campo.";
+            current=field;
         }
         ui.progress("Digitando");
-        if(!current.query.equals(query) && !ui.type(current,true,query))
-            return "Não consegui preencher o campo de pesquisa.";
+        if(!current.query.equals(query) && !ui.type(current,true,query)){
+            Screen fresh=ui.read();
+            if(!(YT.equals(pkg)&&sameSearch(current,fresh)&&ui.type(fresh,true,query)))
+                return "O campo de pesquisa não aceitou o texto.";
+        }
         Screen edited=await(ui,1800,s->pkg.equals(s.app)&&s.search&&s.query.equals(query));
         if(edited==null)return "O texto da pesquisa não ficou como solicitado.";
         if(!contact.isEmpty()){
@@ -189,10 +231,15 @@ public final class WatchFlow {
                 || first.startsWith("Dois apps") || first.startsWith("Qual ") || first.startsWith("Para quem"))) {
             return first;
         }
-        ui.waitMs(250);
+        Screen beforeNext=ui.read();
+        if(!order.app.isEmpty()&&!order.app.equals(beforeNext.app))return "A tela mudou. Parei.";
+        if(order.op==Op.LAUNCH && !first.startsWith("Aplicativo aberto."))return first;
+        if(order.op==Op.TAP&&!sameSearch(awaitingQuery,beforeNext))return first;
         return run(order.next, ui);
     }
     private String runSingle(VoiceOrder order, Ui ui) {
+        Screen priorField=awaitingQuery;
+        awaitingQuery=null;
         Follow last=follow;
         follow=null;
         Review review=pending.getAndSet(null);
@@ -200,6 +247,13 @@ public final class WatchFlow {
         if(order.destructive || order.op==Op.DANGEROUS)return "Esta ação envolve exclusão ou perda de dados. Deixei a tela sob seu controle para você concluir manualmente.";
         if(order.op==Op.HELP)return "Diga mande uma mensagem para, depois o nome, dizendo, e o texto.";
         Screen s=ui.read();
+        if(order.op==Op.ASK_ACTION)return "Qual botão ou campo você quer usar?";
+        if(order.op==Op.FOLLOW && last==null && priorField!=null){
+            if(key(order.text).matches("^(?:nao|nunca|cancela|esquece)\\b.*"))return "Cancelei.";
+            if(ui.now()>=queryUntil||!sameSearch(priorField,s))
+                return "A busca mudou. Diga digite e o texto.";
+            return search(ui,s,order.text,false,"");
+        }
         if(order.op==Op.FOLLOW){
             if(last==null||!last.matches(s,ui.now())||order.text.trim().isEmpty()||order.text.length()>1200)
                 return "A tela mudou ou o tempo acabou. Peça a mensagem novamente.";
@@ -223,6 +277,9 @@ public final class WatchFlow {
             return ui.switchPreviousApp() ? "Voltei ao aplicativo anterior." : "Não há aplicativo anterior registrado; use voltar.";
         }
         if(order.op==Op.LAUNCH||order.op==Op.HOME||order.op==Op.INTERNET)return ui.local(order,s);
+        if(order.op==Op.TAP && !order.app.isEmpty()&&!order.app.equals(s.app))
+            return "O aplicativo solicitado não está em primeiro plano.";
+        if(order.op==Op.TAP && isSearchTarget(order.text))return searchBox(ui,s,false);
         if(order.op==Op.TAP||order.op==Op.LIST){
             if(!s.other&&!allowed(s.app))return unavailable(s);
             return ui.local(order,s);
@@ -233,7 +290,7 @@ public final class WatchFlow {
             return describe(s);
         }
         if(!order.app.isEmpty()&&!order.app.equals(s.app)){
-            if(order.op!=Op.OPEN && order.op!=Op.SEARCH && !(YT.equals(order.app)&&order.op==Op.WRITE) && !(chat(order.app)&&(!order.who.isEmpty()||!order.text.isEmpty())))
+            if(order.op!=Op.OPEN && order.op!=Op.SEARCH && order.op!=Op.PLAY_QUERY && order.op!=Op.ASK_TEXT && !(YT.equals(order.app)&&order.op==Op.WRITE) && !(chat(order.app)&&(!order.who.isEmpty()||!order.text.isEmpty())))
                 return "Abra o aplicativo desejado primeiro.";
             ui.progress("Abrindo "+appName(order.app));
             if(!ui.launch(order.app))return "Não consegui abrir esse aplicativo.";
@@ -245,6 +302,12 @@ public final class WatchFlow {
             return ui.local(order,s);
         switch(order.op) {
             case OPEN:return nameOf(s)+" aberto.";
+            case ASK_TEXT:return YT.equals(s.app)?searchBox(ui,s,true):"Diga digite e o texto.";
+            case PLAY_QUERY:
+                if(!YT.equals(s.app))return "Quer que eu procure no YouTube?";
+                String found=search(ui,s,order.text,true,"");
+                if(!RESULTS.equals(found))return found;
+                return playFirst(ui,ui.read());
             case SEARCH:return search(ui,s,order.text,true,"");
             case SUBMIT:return YT.equals(s.app)&&s.search?submit(ui,s):"Diga pesquisar, seguido do que procura.";
             case CLEAR_TEXT:return ui.clearField(s) ? "Campo limpo." : "Não consegui limpar o campo.";
@@ -261,6 +324,11 @@ public final class WatchFlow {
                 if(s.search||order.index>s.results)return "Não vejo esse resultado de vídeo na tela.";
                 ui.progress("Selecionando o "+order.index+"º resultado");
                 if(!ui.openResult(s,order.index))return "O vídeo não está mais disponível nessa posição.";
+                if(YT.equals(s.app)){
+                    Screen opened=await(ui,2400,x->!YT.equals(x.app)||x.player);
+                    return opened!=null&&YT.equals(opened.app)&&opened.player?
+                        "Abri o "+order.index+"º resultado.":"Toquei no resultado. Não confirmei o player.";
+                }
                 return changed(ui,s,"Abri o "+order.index+"º resultado.");
             case DOWN:case UP:
                 if(!ui.scroll(s,order.op==Op.UP))return "Não consegui rolar mais nessa direção.";
@@ -269,6 +337,12 @@ public final class WatchFlow {
                 return ui.back(s)?"Acionei voltar.":"Não consegui voltar.";
             case PLAY:case PAUSE:case NEXT:case PREV:
                 if(!YT.equals(s.app))return "Abra o YouTube para esse comando.";
+                if(order.op==Op.PLAY&&!s.player&&s.results>0&&s.searchResults)return playFirst(ui,s);
+                if(order.op==Op.PLAY&&s.search&&!s.query.isEmpty()){
+                    String result=submit(ui,s);
+                    if(!RESULTS.equals(result))return result;
+                    return playFirst(ui,ui.read());
+                }
                 ui.progress("Verificando reprodução");
                 String pr = ui.playVerified(s,order.op);
                 if("already_playing".equals(pr))return "O vídeo já está reproduzindo.";
@@ -279,6 +353,18 @@ public final class WatchFlow {
                 return "Não confirmei mudança na reprodução. Confira o player.";
             default:return "Não executei essa ação.";
         }
+    }
+    private String playFirst(Ui ui, Screen results){
+        if(!YT.equals(results.app)||results.search||results.results<1)
+            return "Não identifiquei um vídeo nos resultados.";
+        ui.progress("Abrindo o primeiro vídeo");
+        if(!ui.openResult(results,1))return "O primeiro resultado mudou.";
+        Screen player=await(ui,3800,x->(!x.app.isEmpty()&&!YT.equals(x.app))||x.player);
+        if(player==null||!YT.equals(player.app)||!player.player)
+            return "Toquei no vídeo. Não confirmei o player.";
+        String state=ui.playVerified(player,Op.PLAY);
+        return "started".equals(state)||"already_playing".equals(state) ?
+            "Reprodução verificada." : "Abri o vídeo. Não confirmei a reprodução.";
     }
     private static String unavailable(Screen s){
         return s.unavailable.isEmpty()?"Sem acesso à janela. Abra o aplicativo por voz ou verifique o controle local.":s.unavailable;

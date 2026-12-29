@@ -53,6 +53,8 @@ class AndroidSpeechBridge(private val context: Context) {
     @Volatile var pipeSupport: PipeSupport = PipeSupport.UNKNOWN
         private set
     @Volatile private var pipeFailures = 0
+    @Volatile private var languageChecked = false
+    @Volatile private var pendingLatch: CountDownLatch? = null
     @Volatile private var ptBrInstalled = false
     @Volatile private var ptBrSupported = false
     @Volatile private var supportDetail = "não verificado"
@@ -68,7 +70,7 @@ class AndroidSpeechBridge(private val context: Context) {
     }
 
     fun isAnyRecognitionAvailable(): Boolean {
-        return isOnDeviceAvailable() || SpeechRecognizer.isRecognitionAvailable(context)
+        return isOnDeviceAvailable() && (!languageChecked || ptBrInstalled)
     }
 
     fun diagnostics(): Diagnostics {
@@ -95,6 +97,7 @@ class AndroidSpeechBridge(private val context: Context) {
             return
         }
         if (!isOnDeviceAvailable()) {
+            pipeSupport = PipeSupport.UNSUPPORTED
             supportDetail = "on-device indisponível neste aparelho"
             return
         }
@@ -107,6 +110,8 @@ class AndroidSpeechBridge(private val context: Context) {
                         val inst = recognitionSupport.installedOnDeviceLanguages
                         val supp = recognitionSupport.supportedOnDeviceLanguages
                         ptBrInstalled = inst.any { it.equals("pt-BR", ignoreCase = true) || it.equals("pt_BR", ignoreCase = true) }
+                        languageChecked = true
+                        if (!ptBrInstalled) pipeSupport = PipeSupport.UNSUPPORTED
                         ptBrSupported = ptBrInstalled || supp.any { it.equals("pt-BR", ignoreCase = true) || it.equals("pt_BR", ignoreCase = true) }
                         supportDetail = "instalado=$ptBrInstalled, suportado=$ptBrSupported (installed=${inst.take(4)})"
                         mainHandler.post { try { rec.destroy() } catch (_: Exception) {} }
@@ -124,7 +129,10 @@ class AndroidSpeechBridge(private val context: Context) {
     }
 
     fun cancelActive() {
+        pendingLatch?.countDown()
+        val old = activeRecognizer
         mainHandler.post {
+            if (activeRecognizer !== old) return@post
             try {
                 activeRecognizer?.cancel()
                 activeRecognizer?.destroy()
@@ -145,17 +153,13 @@ class AndroidSpeechBridge(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            if (!isOnDeviceAvailable()) {
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            }
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
     }
 
     private fun createRecognizerPair(): Pair<SpeechRecognizer, String>? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isOnDeviceAvailable()) {
             SpeechRecognizer.createOnDeviceSpeechRecognizer(context) to "android_ondevice"
-        } else if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            SpeechRecognizer.createSpeechRecognizer(context) to "android_speech"
         } else {
             null
         }
@@ -168,7 +172,7 @@ class AndroidSpeechBridge(private val context: Context) {
     fun recognizePcmViaPipe(
         pcmBytes: ByteArray,
         onPartial: ((String) -> Unit)? = null,
-        timeoutMs: Long = 5500L,
+        timeoutMs: Long = 1600L,
     ): RecognitionOutcome {
         val t0 = SystemClock.elapsedRealtime()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || pipeSupport == PipeSupport.UNSUPPORTED) {
@@ -187,11 +191,13 @@ class AndroidSpeechBridge(private val context: Context) {
         val writeFd = pipe[1]
 
         val latch = CountDownLatch(1)
+        pendingLatch = latch
         val resultRef = AtomicReference<RecognitionOutcome?>(null)
         val sawSpeechStart = AtomicBoolean(false)
         val recRef = AtomicReference<SpeechRecognizer?>(null)
 
         mainHandler.post {
+            if (latch.count == 0L) return@post
             val pair = try {
                 createRecognizerPair()
             } catch (_: Exception) {
@@ -228,7 +234,7 @@ class AndroidSpeechBridge(private val context: Context) {
                 }
                 override fun onPartialResults(partialResults: Bundle?) {
                     val best = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    if (best.isNotEmpty()) onPartial?.invoke(best)
+                    if (best.isNotEmpty() && latch.count > 0L) onPartial?.invoke(best)
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
@@ -247,20 +253,35 @@ class AndroidSpeechBridge(private val context: Context) {
             }
         }
 
-        // Stream PCM bytes to write end of pipe cleanly on caller thread
-        try {
-            ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { os ->
-                os.write(pcmBytes)
-                os.flush()
-            }
-        } catch (_: Exception) {
-            try { writeFd.close() } catch (_: Exception) {}
-        }
-
+        // A provider ignoring the pipe used to block write() before the timeout even began.
+        // Keep the fd nonblocking and charge both the write and recognition to the same deadline.
+        var written = 0
         val finished = try {
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
+            val fd = writeFd.fileDescriptor
+            val flags = android.system.Os.fcntlInt(fd, android.system.OsConstants.F_GETFL, 0)
+            android.system.Os.fcntlInt(fd, android.system.OsConstants.F_SETFL,
+                flags or android.system.OsConstants.O_NONBLOCK)
+            while (written < pcmBytes.size && latch.count > 0L &&
+                SystemClock.elapsedRealtime() - t0 < timeoutMs) {
+                try {
+                    val count = android.system.Os.write(fd, pcmBytes, written,
+                        minOf(4096, pcmBytes.size - written))
+                    if (count <= 0) break
+                    written += count
+                } catch (e: android.system.ErrnoException) {
+                    if (e.errno != android.system.OsConstants.EAGAIN) throw e
+                    Thread.sleep(6)
+                }
+            }
+            writeFd.close()
+            written == pcmBytes.size && latch.await(
+                (timeoutMs - (SystemClock.elapsedRealtime() - t0)).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
             false
+        } finally {
+            latch.countDown()
+            if (pendingLatch === latch) pendingLatch = null
+            runCatching { writeFd.close() }
         }
 
         mainHandler.post {
@@ -272,8 +293,9 @@ class AndroidSpeechBridge(private val context: Context) {
         }
         try { readFd.close() } catch (_: Exception) {}
 
-        val out = resultRef.get() ?: RecognitionOutcome("", emptyList(), "android_pipe_timeout", SystemClock.elapsedRealtime() - t0, -5)
-        if (!finished || out.errorCode == SpeechRecognizer.ERROR_AUDIO || out.errorCode == SpeechRecognizer.ERROR_CLIENT || out.errorCode == -4) {
+        val out = (if (finished) resultRef.get() else null)
+            ?: RecognitionOutcome("", emptyList(), "android_pipe_timeout", SystemClock.elapsedRealtime() - t0, -5)
+        if (!finished || out.errorCode != 0 || out.text.isBlank()) {
             pipeFailures += 1
             if (pipeFailures >= 2 || !sawSpeechStart.get()) {
                 pipeSupport = PipeSupport.UNSUPPORTED
@@ -291,17 +313,20 @@ class AndroidSpeechBridge(private val context: Context) {
      */
     fun recognizeExclusiveMicTurn(
         onPartial: ((String) -> Unit)? = null,
-        timeoutMs: Long = 9500L,
+        onReady: (() -> Unit)? = null,
+        timeoutMs: Long = 6500L,
     ): RecognitionOutcome {
         val t0 = SystemClock.elapsedRealtime()
         if (!isAnyRecognitionAvailable()) {
             return RecognitionOutcome("", emptyList(), "android_mic_unavailable", 0L, -1)
         }
         val latch = CountDownLatch(1)
+        pendingLatch = latch
         val resultRef = AtomicReference<RecognitionOutcome?>(null)
         val recRef = AtomicReference<SpeechRecognizer?>(null)
 
         mainHandler.post {
+            if (latch.count == 0L) return@post
             val pair = try {
                 createRecognizerPair()
             } catch (_: Exception) {
@@ -317,7 +342,7 @@ class AndroidSpeechBridge(private val context: Context) {
             activeRecognizer = rec
 
             rec.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) { if(latch.count > 0L) onReady?.invoke() }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
@@ -334,14 +359,14 @@ class AndroidSpeechBridge(private val context: Context) {
                 }
                 override fun onPartialResults(partialResults: Bundle?) {
                     val best = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    if (best.isNotEmpty()) onPartial?.invoke(best)
+                    if (best.isNotEmpty() && latch.count > 0L) onPartial?.invoke(best)
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
 
             val intent = buildBaseIntent().apply {
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1150L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 760L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
             }
             try {
                 rec.startListening(intent)
@@ -354,6 +379,8 @@ class AndroidSpeechBridge(private val context: Context) {
         try {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {}
+        latch.countDown()
+        if (pendingLatch === latch) pendingLatch = null
 
         mainHandler.post {
             val r = recRef.get()

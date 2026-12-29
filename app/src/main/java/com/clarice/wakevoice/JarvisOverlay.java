@@ -36,7 +36,7 @@ final class JarvisOverlay {
         private Rect targetRect = null;
 
         OverlayView(Context c) {
-            super(c);
+            super(c);\n            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             pillBg.setColor(Color.argb(218, 16, 24, 38));
             pillBg.setStyle(Paint.Style.FILL);
             pillBorder.setColor(Color.argb(230, 56, 189, 248));
@@ -72,13 +72,16 @@ final class JarvisOverlay {
                 canvas.drawCircle(r.centerX(), r.centerY(), 7f * d, cursorDot);
             }
             if (!status.isEmpty()) {
-                String label = "Clarice • " + status;
+                boolean ready="FALE".equals(status);
+                pillBg.setColor(ready?Color.rgb(2,80,56):Color.argb(228,16,24,38));
+                pillBorder.setColor(ready?Color.rgb(54,255,174):Color.rgb(77,184,255));
+                String label = ready?"●  FALE":"Clarice • " + status;
                 float textW = pillText.measureText(label);
                 float padH = 14f * d;
                 float padV = 9f * d;
                 float w = Math.min(getWidth() - 24f * d, textW + padH * 2f);
                 float left = (getWidth() - w) / 2f;
-                float top = 42f * d;
+                float top = 76f * d;
                 float bottom = top + pillText.getTextSize() + padV * 2f;
                 RectF pill = new RectF(left, top, left + w, bottom);
                 canvas.drawRoundRect(pill, 20f * d, 20f * d, pillBg);
