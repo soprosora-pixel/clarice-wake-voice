@@ -74,9 +74,13 @@ jobs:
           APK="app/build/outputs/apk/signed/Clarice-Wake-Voice-1.4.apk"
           TOOLS=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)")
           "$TOOLS/apksigner" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
-          grep -iFx 'Signer #1 certificate SHA-256 digest: 9085ec3a746be0163410081b6df301fc458e39f5c6ec5a18203c0818cb51fa9e' "$RUNNER_TEMP/certs.txt"
+          EXPECTED=9085ec3a746be0163410081b6df301fc458e39f5c6ec5a18203c0818cb51fa9e
+          ACTUAL=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/certs.txt" | sort -u)
+          test "$ACTUAL" = "$EXPECTED"
           "$TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/package.txt"
-          grep -F "package: name='com.clarice.wakevoice' versionCode='5' versionName='1.4'" "$RUNNER_TEMP/package.txt"
+          INFO=$(grep '^package:' "$RUNNER_TEMP/package.txt")
+          echo "$INFO"
+          [[ "$INFO" == *"name='com.clarice.wakevoice'"* && "$INFO" == *"versionCode='5'"* && "$INFO" == *"versionName='1.4'"* ]]
           sha256sum "$APK" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK como artefato
