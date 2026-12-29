@@ -27,6 +27,7 @@ public final class PhoneDirectory {
         }
         return result;
     }
+    public static SharedPreferences speechNames(Context c){return c.getSharedPreferences("speech_names",Context.MODE_PRIVATE);}
     static SharedPreferences prefs(Context c){
         return c.getSharedPreferences("voice_apps_15",Context.MODE_PRIVATE);
     }

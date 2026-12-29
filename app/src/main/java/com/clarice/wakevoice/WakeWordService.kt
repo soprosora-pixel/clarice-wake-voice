@@ -40,7 +40,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.Normalizer
 import java.text.SimpleDateFormat
@@ -51,7 +50,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -81,14 +79,9 @@ class WakeWordService : Service() {
 
         const val SAMPLE_RATE = 16000
         private const val FRAME_MS = 80
-        private const val PRE_ROLL_FRAMES = 6 // ~480ms pre-roll protects opening words
-        private const val SILENCE_END_FRAMES = 15 // ~1.20s silence allows natural mid-command pauses
-        private const val MIN_SPEECH_FRAMES = 2
-        private const val MAX_UTTERANCE_FRAMES = 180
-        private const val MAX_BARGE_FRAMES = 18
-        private const val BARGE_SILENCE_END_FRAMES = 3
+        @Volatile internal var voiceTest: ((String, Int) -> Unit)? = null
         private const val SESSION_TIMEOUT_MS = 60_000L
-        private const val POST_SPEECH_COOLDOWN_MS = 450L
+        private const val POST_SPEECH_COOLDOWN_MS = 240L
         private const val WAKELOCK_RENEW_MS = 4 * 60 * 60 * 1000L
         private const val MAX_LOG_LINES = 60
 
@@ -609,22 +602,9 @@ class WakeWordService : Service() {
 
     private fun captureLoop(frameShorts: Int) {
         val buffer = ShortArray(frameShorts)
-        val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 1)
-        val speechBuffer = ByteArrayOutputStream()
-        val bargeBuffer = ByteArrayOutputStream()
-
-        var inSpeech = false
-        var speechFrames = 0
-        var silenceFrames = 0
-        var totalUtteranceFrames = 0
-
-        var inBarge = false
-        var bargeSpeechFrames = 0
-        var bargeSilenceFrames = 0
-        var bargeTotalFrames = 0
-        var speakingRmsFloor = 180.0
-
-        var noiseFloorRms = 18.0
+        val capture = VoiceCapture()
+        var probe = voiceTest
+        var resumeAfter = 0L
         var lastMeterMs = 0L
         var consecutiveErrors = 0
         var consecutiveZeroRmsFrames = 0
@@ -634,6 +614,7 @@ class WakeWordService : Service() {
             ensureWakeLockHeld()
             val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
             if (read <= 0) {
+                capture.reset()
                 consecutiveErrors += 1
                 if (consecutiveErrors >= 15) {
                     consecutiveErrors = 0
@@ -642,7 +623,7 @@ class WakeWordService : Service() {
                         if (recoveryFailures >= 3) {
                             isRecording = false
                             isServiceRunning = false
-                            broadcastStatus("⚠️ Microfone indisponível — toque em Iniciar Escuta", running = false)
+                            broadcastStatus("⚠️ Microfone indisponível — toque em Iniciar", running = false)
                             stopSelf()
                             break
                         }
@@ -673,6 +654,7 @@ class WakeWordService : Service() {
                 consecutiveZeroRmsFrames += 1
                 if (consecutiveZeroRmsFrames >= 35) {
                     consecutiveZeroRmsFrames = 0
+                    capture.reset()
                     attemptAudioRecordRecovery()
                     continue
                 }
@@ -686,136 +668,52 @@ class WakeWordService : Service() {
             val rms = computeRms(buffer, read)
             val pcmBytes = shortsToLittleEndianBytes(buffer, read)
 
-            if (!isSpeaking && now < speakCooldownUntilMs) {
-                preRoll.clear()
-                if (inSpeech) {
-                    speechBuffer.reset()
-                    inSpeech = false
-                    speechFrames = 0
-                    silenceFrames = 0
-                    totalUtteranceFrames = 0
-                }
-                if (inBarge) {
-                    bargeBuffer.reset()
-                    inBarge = false
-                    bargeSpeechFrames = 0
-                    bargeSilenceFrames = 0
-                    bargeTotalFrames = 0
-                }
-                continue
+            val test = voiceTest
+            if (test !== probe) {
+                capture.reset()
+                probe = test
+                if (test == null) resumeAfter = now + 1200L
             }
-
-            if (isSpeaking) {
-                if (inSpeech) {
-                    speechBuffer.reset()
-                    inSpeech = false
-                    speechFrames = 0
-                    silenceFrames = 0
-                    totalUtteranceFrames = 0
-                }
-                speakingRmsFloor = (speakingRmsFloor * 0.90 + rms * 0.10).coerceIn(100.0, 1200.0)
-                val bargeThreshold = max(220.0, speakingRmsFloor * 1.35)
-                val isBargeLoud = rms >= bargeThreshold
-
-                if (!inBarge) {
-                    if (preRoll.size >= PRE_ROLL_FRAMES) preRoll.removeFirst()
-                    preRoll.addLast(pcmBytes)
-                    if (isBargeLoud) {
-                        inBarge = true
-                        bargeSpeechFrames = 1
-                        bargeSilenceFrames = 0
-                        bargeTotalFrames = preRoll.size
-                        bargeBuffer.reset()
-                        for (frame in preRoll) bargeBuffer.write(frame)
-                        preRoll.clear()
-                    }
-                } else {
-                    bargeBuffer.write(pcmBytes)
-                    bargeTotalFrames += 1
-                    if (isBargeLoud) {
-                        bargeSpeechFrames += 1
-                        bargeSilenceFrames = 0
-                    } else {
-                        bargeSilenceFrames += 1
-                    }
-                    if (bargeSilenceFrames >= BARGE_SILENCE_END_FRAMES || bargeTotalFrames >= MAX_BARGE_FRAMES) {
-                        if (bargeSpeechFrames >= 3) {
-                            enqueueBargeInCheck(bargeBuffer.toByteArray())
+            if (test == null && now < resumeAfter) continue
+            val speaking = isSpeaking
+            val wasBusy = capture.collecting()
+            val clip = capture.push(pcmBytes, rms, speaking, localSpeech,
+                now < speakCooldownUntilMs, activeGeneration.get())
+            if (clip != null) {
+                if (clip.generation != activeGeneration.get() || test !== voiceTest) continue
+                if (clip.tooLong) {
+                    test?.invoke("", -1)
+                    broadcastStatus("Fala longa demais. Repita em partes.", running = true)
+                } else if (test != null) {
+                    if (getEndpointUrl(this) == ENDPOINT_URL && !clip.overlap && probeBusy.compareAndSet(false, true)) {
+                        uploadExecutor?.execute {
+                            try {
+                                if (voiceTest === test && getEndpointUrl(this) == ENDPOINT_URL) {
+                                    val heard = transcribePcmSync(ENDPOINT_URL, clip.pcm).orEmpty()
+                                    if (voiceTest === test) test(heard, clip.pcm.size / 32)
+                                }
+                            } finally { probeBusy.set(false) }
                         }
-                        bargeBuffer.reset()
-                        inBarge = false
-                        bargeSpeechFrames = 0
-                        bargeSilenceFrames = 0
-                        bargeTotalFrames = 0
                     }
+                } else if (clip.overlap) {
+                    enqueueBargeInCheck(clip.pcm, clip.local, clip.generation)
+                } else {
+                    enqueueAudioUpload(clip.pcm, clip.generation)
                 }
-                continue
             }
-
-            if (inBarge) {
-                bargeBuffer.reset()
-                inBarge = false
-                bargeSpeechFrames = 0
-                bargeSilenceFrames = 0
-                bargeTotalFrames = 0
-            }
-
-            val threshold = max(18.0, noiseFloorRms * 1.45 + 7.0)
-            val isVoice = rms >= threshold
-
-            if (!inSpeech && !isVoice) {
-                noiseFloorRms = (noiseFloorRms * 0.92 + rms * 0.08).coerceIn(8.0, 95.0)
-            }
-
-            if (now - lastMeterMs >= 700L && !inSpeech) {
+            if (speaking || test != null) continue
+            if (!wasBusy && capture.collecting()) {
+                broadcastStatus("🎤 Ouvindo fala…", running = true)
+            } else if (now - lastMeterMs >= 700L && !capture.collecting()) {
                 lastMeterMs = now
-                val modeTag = if (isSessionActive && now < commandWindowUntilMs) {
-                    "💬 Sessão ativa — pode falar…"
-                } else {
-                    "🎙️ Aguardando \"Oi, Clarice\""
-                }
-                broadcastStatus("$modeTag (mic: ${rms.toInt()})", running = true)
-            }
-
-            if (!inSpeech) {
-                if (preRoll.size >= PRE_ROLL_FRAMES) preRoll.removeFirst()
-                preRoll.addLast(pcmBytes)
-
-                if (isVoice) {
-                    inSpeech = true
-                    speechFrames = 1
-                    silenceFrames = 0
-                    totalUtteranceFrames = preRoll.size
-                    speechBuffer.reset()
-                    for (frame in preRoll) speechBuffer.write(frame)
-                    preRoll.clear()
-                    broadcastStatus("🎤 Ouvindo fala…", running = true)
-                }
-            } else {
-                speechBuffer.write(pcmBytes)
-                totalUtteranceFrames += 1
-                if (isVoice) {
-                    speechFrames += 1
-                    silenceFrames = 0
-                } else {
-                    silenceFrames += 1
-                }
-
-                val endBySilence = silenceFrames >= SILENCE_END_FRAMES
-                val endByMaxLen = totalUtteranceFrames >= MAX_UTTERANCE_FRAMES
-                if (endBySilence || endByMaxLen) {
-                    if (speechFrames >= MIN_SPEECH_FRAMES) {
-                        enqueueAudioUpload(speechBuffer.toByteArray())
-                    }
-                    speechBuffer.reset()
-                    inSpeech = false
-                    speechFrames = 0
-                    silenceFrames = 0
-                    totalUtteranceFrames = 0
-                }
+                val mode = if (isSessionActive && now < commandWindowUntilMs)
+                    "💬 Sessão ativa — pode falar…" else "🎙️ Aguardando “Oi, Clarice”"
+                broadcastStatus("$mode (mic: ${rms.toInt()})", running = true)
             }
         }
     }
+
+    private val probeBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun applyCleanLinearBoost(samples: ShortArray, length: Int, maxGain: Double) {
         if (length <= 0 || maxGain <= 1.05) return
@@ -853,25 +751,22 @@ class WakeWordService : Service() {
         return out
     }
 
-    private fun enqueueAudioUpload(pcmBytes: ByteArray) {
+    private fun enqueueAudioUpload(pcmBytes: ByteArray, gen: Long) {
         val executor = uploadExecutor ?: return
         if (executor.isShutdown || pcmBytes.isEmpty()) return
         val url = getEndpointUrl(this)
-        val gen = activeGeneration.get()
         executor.execute {
-            if (gen != activeGeneration.get()) return@execute
+            if (gen != activeGeneration.get() || voiceTest != null) return@execute
             processUtterance(url, pcmBytes, duringPlayback = false, gen = gen)
         }
     }
 
-    private fun enqueueBargeInCheck(pcmBytes: ByteArray) {
-        val localAtCapture = localSpeech
+    private fun enqueueBargeInCheck(pcmBytes: ByteArray, localAtCapture: Boolean, gen: Long) {
         val executor = bargeInExecutor ?: return
         if (executor.isShutdown || pcmBytes.isEmpty()) return
         val url = getEndpointUrl(this)
-        val gen = activeGeneration.get()
         executor.execute {
-            if (gen != activeGeneration.get()) return@execute
+            if (gen != activeGeneration.get() || voiceTest != null) return@execute
             processUtterance(url, pcmBytes, duringPlayback = true, gen = gen, localAtCapture = localAtCapture)
         }
     }
@@ -899,12 +794,12 @@ class WakeWordService : Service() {
     }
 
     private fun runLocalOrder(order: VoiceOrder, gen: Long) {
-        if (activeGeneration.get() != gen || !isServiceRunning) return
+        if (voiceTest != null || activeGeneration.get() != gen || !isServiceRunning) return
         isSessionActive = true
         commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
         activeWatchDeadlineMs = commandWindowUntilMs
         val watch = ClariceWatchService.instance
-        fun active() = gen == activeGeneration.get() && isWatchAuthorized() &&
+        fun active() = voiceTest == null && gen == activeGeneration.get() && isWatchAuthorized() &&
             getEndpointUrl(this) == ENDPOINT_URL && ClariceWatchService.optedIn(this)
         fun answer(message: String) {
             if (gen != activeGeneration.get() || !isServiceRunning) return
@@ -930,15 +825,21 @@ class WakeWordService : Service() {
         if (audioUrl != getEndpointUrl(this)) return
         if (ClariceWatchService.optedIn(this) && audioUrl != ENDPOINT_URL) return
         val text = transcribePcmSync(audioUrl, pcmBytes)?.trim().orEmpty()
-        if (text.isBlank() || gen != activeGeneration.get() || audioUrl != getEndpointUrl(this)) return
+        if (voiceTest != null || text.isBlank() || gen != activeGeneration.get() || audioUrl != getEndpointUrl(this)) return
 
         val (wakeKind, inlineCommand) = extractWakeAndCommand(text)
         val local = ClariceWatchService.optedIn(this) && audioUrl == ENDPOINT_URL
         val awake = wakeKind != WakeKind.NONE || isWatchAuthorized()
         val parsed = if (awake && inlineCommand.isNotBlank()) VoiceOrder.parse(inlineCommand) else null
         val replyDue = local && awake && ClariceWatchService.needsReply()
-        val order = if (replyDue && parsed == null && inlineCommand.isNotBlank())
+        val initialOrder = if (replyDue && parsed == null && inlineCommand.isNotBlank())
             VoiceOrder.follow(inlineCommand) else parsed
+        val names = if (awake && audioUrl == ENDPOINT_URL) PhoneDirectory.speechNames(this).all
+                    else emptyMap<String, Any>()
+        val order = SpeechNames.apply(names, initialOrder, ClariceWatchService.expectsName())
+        // Correct isolated names only after parsing. Do not rewrite messages, actions or confirmations.
+        val conversation = if (awake && initialOrder == null && !replyDue)
+            SpeechNames.resolve(names, inlineCommand) else inlineCommand
         if (local && awake && (order?.op == VoiceOrder.Op.CANCEL ||
                 ((replyDue || ClariceWatchService.reviewing()) && VoiceOrder.key(inlineCommand).trimEnd('.', '!', '?') == "nao"))) {
             stopPlayback(silent = true)
@@ -953,8 +854,8 @@ class WakeWordService : Service() {
             return
         }
         // An echo or a fragment captured while speaking can stop, never authorize a touch.
-        if (localAtCapture || (duringPlayback && local && (order != null || ClariceWatchService.reviewing()))) {
-            if (order != null) logLine("Controle local • fala sobreposta ignorada. Repita após a resposta.")
+        if (localAtCapture || (duringPlayback && (order != null || replyDue || ClariceWatchService.reviewing()))) {
+            if (order != null || replyDue) logLine("Falas sobrepostas. Repita após a resposta.")
             return
         }
         if (awake && order != null && (local || (audioUrl == ENDPOINT_URL &&
@@ -979,8 +880,12 @@ class WakeWordService : Service() {
 
         if (duringPlayback) {
             val bargeCmd = when {
-                wakeKind == WakeKind.GREETING && inlineCommand.length >= 3 && !NOISE_ONLY_REGEX.matches(inlineCommand) -> inlineCommand
-                isSessionActive && text.length >= 3 && !NOISE_ONLY_REGEX.matches(text) -> text
+                wakeKind == WakeKind.GREETING && inlineCommand.length >= 3 && !NOISE_ONLY_REGEX.matches(inlineCommand) -> conversation
+                // Do not send an accidental echo or unidentified name into the conversation.
+                isSessionActive && text.length >= 3 && !NOISE_ONLY_REGEX.matches(text) -> {
+                    logLine("Falas sobrepostas. Para interromper, diga “Oi Clarice” antes de falar ou aguarde a resposta.")
+                    ""
+                }
                 else -> ""
             }
             if (bargeCmd.isNotBlank()) {
@@ -1005,7 +910,7 @@ class WakeWordService : Service() {
         }
 
         if (wakeKind == WakeKind.NONE) {
-            val cleaned = text.trim()
+            val cleaned = conversation.trim()
             if (cleaned.length < 3 || NOISE_ONLY_REGEX.matches(cleaned)) {
                 return
             }
@@ -1038,8 +943,8 @@ class WakeWordService : Service() {
         isSessionActive = true
         commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
         activeWatchDeadlineMs = commandWindowUntilMs
-        logLine("🔔 Você: $inlineCommand")
-        executeClariceCommand(audioUrl, inlineCommand, gen)
+        logLine("🔔 Você: $conversation")
+        executeClariceCommand(audioUrl, conversation, gen)
     }
 
     private enum class WakeKind { NONE, GREETING, NAME_WITH_CMD }

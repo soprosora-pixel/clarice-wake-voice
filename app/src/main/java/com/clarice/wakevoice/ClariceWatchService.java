@@ -67,6 +67,7 @@ public final class ClariceWatchService extends AccessibilityService {
         if(live!=null){live.sequence.incrementAndGet();live.flow.clear();}
     }
     public static boolean needsReply(){ClariceWatchService live=instance;return live!=null && live.flow.needsReply();}
+    public static boolean expectsName(){ClariceWatchService live=instance;return live!=null && live.flow.expectsName();}
     public static boolean reviewing(){
         ClariceWatchService live=instance;
         return live!=null && live.flow.awaiting();

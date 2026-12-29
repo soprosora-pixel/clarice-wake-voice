@@ -200,6 +200,44 @@ public final class WatchTest {
         check(Navigation.resolve(labels,"rel")==null,"no guessed match");
         labels.put("another.clock","Relógio");
         check("".equals(Navigation.resolve(labels,"relógio")),"ambiguous app");
+        java.util.Map<String,String> aliases=new java.util.HashMap<>();
+        aliases.put("mari lobo","Maria Luísa Lobo");
+        check(SpeechNames.valid("Mari Lobo.")&&SpeechNames.valid("Maria Luísa Lobo"),"user-defined spellings");
+        check(!SpeechNames.valid("Confirmo o envio")&&!SpeechNames.valid("Cancelar")&&!SpeechNames.valid("Abra o YouTube"),"no command names");
+        check(SpeechNames.resolve(aliases,"Mari Lôbo.").equals("Maria Luísa Lobo"),"isolated full name");
+        check(SpeechNames.resolve(aliases,"Mari").equals("Mari"),"no fuzzy recipients");
+        check(SpeechNames.resolve(aliases,"Mari Lobo Pereira").endsWith("Pereira"),"no partial correction");
+        VoiceOrder corrected=SpeechNames.apply(aliases,parse("Mande um oi pra Mari Lobo."),false);
+        check(corrected.who.equals("Maria Luísa Lobo") && corrected.text.equals("oi"),"only name");
+        d=new Device();
+        d.flow.run(corrected,d);
+        check(d.sends==0&&d.flow.awaiting()&&d.s.title.equals("Maria Luísa Lobo"),"review after correction");
+        d.run("Cancelar");
+        check(!d.flow.awaiting()&&d.sends==0,"cancel after correction");
+        check(SpeechNames.apply(aliases,parse("Envie para Ana dizendo Mari Lobo"),false).text.equals("Mari Lobo"),"quoted name");
+        check(SpeechNames.apply(aliases,follow("Mari Lobo"),false).text.equals("Mari Lobo"),"dictation unchanged");
+        check(SpeechNames.apply(aliases,follow("Pra Mari Lobo"),true).text.equals("Maria Luísa Lobo"),"followup recipient");
+        check(SpeechNames.apply(aliases,parse("Confirmo o envio"),true).op==Op.CONFIRM,"no change to intent");
+        check(SpeechNames.apply(aliases,null,true)==null,"no implicit action");
+        VoiceCapture cap=new VoiceCapture();
+        VoiceCapture.Clip c=null;
+        for(int t=0;t<49;t++){
+            byte[] data=new byte[2560];data[0]=(byte)t;
+            boolean sound=t<14||t>=22&&t<37;
+            c=cap.push(data,sound?800:2,t<24,t<24,t>=24&&t<27,1L);
+            if(t<48&&c!=null)throw new AssertionError("truncated at "+t);
+        }
+        check(c!=null&&c.overlap&&c.local&&!c.tooLong&&c.pcm.length==49*2560,"speech spans playback and 640 ms pause");
+        check(c.pcm[0]==0&&c.pcm[36*2560]==36,"first and final syllables");
+        for(int t=0;t<27;t++)c=cap.push(new byte[2560],t<12?600:0,false,false,t<3,1);
+        check(c!=null&&!c.overlap&&c.pcm.length==27*2560,"onset in cooldown");
+        for(int t=0;t<180;t++)c=cap.push(new byte[2560],800,false,false,false,1);
+        check(c!=null&&c.tooLong&&c.pcm.length==0,"no partial commands at cutoff");
+        for(int t=0;t<35;t++)if(cap.push(new byte[2560],t<20?700:0,false,false,false,1)!=null)throw new AssertionError("trailing action");
+        for(int t=0;t<34;t++)c=cap.push(new byte[1280],t<4?300:0,false,false,false,1);
+        check(c!=null&&c.pcm.length==34*1280,"short word and partial reads");
+        for(int t=0;t<24;t++)c=cap.push(new byte[2560],t<9?500:0,false,false,false,t<9?1:2);
+        check(c==null,"old generation");
         System.out.println("OK: "+checks+" assertions. Simulated window adapter, no live messages.");
     }
 }

@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Clarice Wake Voice</string>
     <string name="status_stopped">🔴 Parado</string>
-    <string name="btn_start">Iniciar Escuta</string>
-    <string name="btn_stop">Parar Escuta</string>
+    <string name="btn_start">Iniciar</string>
+    <string name="btn_stop">Parar</string>
     <string name="watch_service_description">Identifica controles na tela para navegar e digitar por voz nos apps autorizados. O teste de toque só atua na janela de teste.</string>
 </resources>

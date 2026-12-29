@@ -13,6 +13,7 @@ public final class VoiceOrder {
     static boolean telegram(String pkg){return TG.equals(pkg)||TW.equals(pkg);}
     static boolean chat(String pkg){return whatsapp(pkg)||telegram(pkg);}
     static String appName(String pkg){return telegram(pkg)?"Telegram":whatsapp(pkg)?"WhatsApp":YT.equals(pkg)?"YouTube":"aplicativo";}
+    VoiceOrder recipient(String name){return new VoiceOrder(op,app,name,text,index);}
     static VoiceOrder forApp(VoiceOrder o,String app){return new VoiceOrder(o.op,app,o.who,o.text,o.index);}
     static VoiceOrder draft(String app,String who,String text){return new VoiceOrder(Op.SEND,app,who,text,0);}
     static VoiceOrder follow(String raw){return new VoiceOrder(Op.FOLLOW,"","",raw.trim(),0);}

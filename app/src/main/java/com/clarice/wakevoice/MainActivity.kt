@@ -296,7 +296,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshTranscriptLog() {
         val history = WakeWordService.getTranscriptHistory(this)
         binding.tvTranscript.text = history.ifBlank {
-            "Nenhuma interação ainda. Toque em 'Iniciar Escuta' e diga 'Oi, Clarice'."
+            "Nenhuma interação ainda. Toque em Iniciar e diga 'Oi, Clarice'."
         }
         binding.scrollTranscript.post {
             binding.scrollTranscript.fullScroll(android.view.View.FOCUS_DOWN)

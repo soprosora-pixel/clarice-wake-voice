@@ -55,6 +55,7 @@ public final class WatchFlow {
     }
     private volatile Follow follow;
     public boolean needsReply(){return follow!=null;}
+    public boolean expectsName(){Follow f=follow;return f!=null&&!f.text.isEmpty();}
     public boolean expecting(){return needsReply()||awaiting();}
     public void clear(){pending.set(null);follow=null;}
     public boolean awaiting(){return pending.get()!=null;}
