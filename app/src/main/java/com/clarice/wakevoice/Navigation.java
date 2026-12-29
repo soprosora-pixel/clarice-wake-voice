@@ -3,17 +3,32 @@ package com.clarice.wakevoice;
 import java.util.Map;
 import static com.clarice.wakevoice.VoiceOrder.*;
 
-/** Pure rules for explicit launch requests and visible controls. No stored UI data. */
+/** Pure rules for explicit launch requests, visible controls and safety guards. No stored UI data. */
 final class Navigation {
     private Navigation(){}
     static String resolve(Map<String,String> labels,String requested) {
-        String match=null;
+        String normReq = labelKey(requested);
+        if (normReq.isEmpty()) return null;
+        String exactMatch = null;
         for(Map.Entry<String,String> e:labels.entrySet()){
             if(!sameLabel(e.getValue(),requested))continue;
-            if(match!=null&&!match.equals(e.getKey()))return "";
-            match=e.getKey();
+            if(exactMatch!=null&&!exactMatch.equals(e.getKey()))return "";
+            exactMatch=e.getKey();
         }
-        return match;
+        if (exactMatch != null) return exactMatch;
+        // Fallback: safe full-word containment only when unambiguous (e.g., "Chrome" -> "Google Chrome")
+        if (normReq.length() >= 4) {
+            String wordMatch = null;
+            for (Map.Entry<String,String> e : labels.entrySet()) {
+                String valNorm = labelKey(e.getValue());
+                if (valNorm.matches(".*\\b" + java.util.regex.Pattern.quote(normReq) + "\\b.*")) {
+                    if (wordMatch != null && !wordMatch.equals(e.getKey())) return "";
+                    wordMatch = e.getKey();
+                }
+            }
+            if (wordMatch != null) return wordMatch;
+        }
+        return null;
     }
     static boolean restrictedApp(String pkg,String label){
         String id=key(pkg+" "+label);
@@ -24,9 +39,17 @@ final class Navigation {
         String v=labelKey(raw);
         return v.matches(".*\\b(?:senha|pin|password|passcode|otp|token|cvv|cvc|pix|banco|cartao|pagamento|verificacao|verification|login|biometria|autenticar|conta bancaria|codigo de acesso|security code|one time code|numero do cartao|credit card|codigo de seguranca|chave privada|frase de recuperacao)\\b.*");
     }
+    static boolean destructiveLabel(String raw){
+        String v=labelKey(raw);
+        return v.matches(".*\\b(?:apagar|excluir|deletar|delete|desinstalar|uninstall|limpar historico|clear history|remover conta|formatar|zerar|destruir)\\b.*");
+    }
+    static boolean hasPriceOrOrderCue(String raw){
+        String v=key(raw);
+        return v.matches(".*(?:r\\$\\s*\\d|\\$\\s*\\d|\\bconfirmar corrida\\b|\\bsolicitar corrida\\b|\\bpedir uber\\b|\\bfinalizar compra\\b|\\bconcluir pedido\\b|\\bpagar agora\\b|\\bforma de pagamento\\b|\\bvalor estimado\\b|\\bpreco\\b).*");
+    }
     static boolean safeTap(String raw) {
         String v=labelKey(raw);
-        return v.length()>1 && v.length()<=64 && !protectedLabel(v)
+        return v.length()>1 && v.length()<=64 && !protectedLabel(v) && !destructiveLabel(v)
             && !v.matches(".*\\b(?:envi\\w*|mandar|send\\w*|post\\w*|public\\w*|confirm\\w*|finalizar|permit\\w*|autoriza\\w*|aceit\\w*|aprov\\w*|allow|ok|sim|yes|accept|grant|ativar|desativar|instalar|uninstall|compr\\w*|pag\\w*|apagar|remov\\w*|delete|exclu\\w*|limpar|cancelar|cancel|share|compartilh\\w*|encaminhar|ligar|call|chamar|discar|assinar|subscribe|transfer\\w*|doar|buy|pay|order|checkout|salvar|save|submit|concluir|sair|entrar|continuar|continue|executar|run|excluir|bloquear|denunciar|desbloquear|connect|conectar|gravar|record|filmar|capturar|permitir|aceitar|seguir|curtir|like)\\b.*")
             && !v.matches("[0-9 ]+");
     }
@@ -43,9 +66,32 @@ final class Navigation {
             (a.contains("meta ai")&&(a.contains("pesquis")||a.contains("busc")));
     }
     static boolean magnifier(String rid,String desc){
-        return rid.matches("menuitem_search|search|search_button|search_icon|action_search|search_bar|search_box|search_text|search_container|search_bar_container|search_bar_inner_layout|search_bar_text|menu_search|toolbar_search|search_hint|search_view")
-            ||key(desc).matches("(pesquisar|pesquisa|buscar|search|procurar)( no youtube| no whatsapp| aqui| on youtube| youtube| in whatsapp)?")
+        return rid.matches("menuitem_search|search|search_button|search_icon|action_search|search_bar|search_box|search_text|search_container|search_bar_container|search_bar_inner_layout|search_bar_text|menu_search|toolbar_search|search_hint|search_view|search_src_text")
+            ||key(desc).matches("(pesquisar|pesquisa|buscar|search|procurar)( no youtube| no whatsapp| no telegram| no instagram| aqui| on youtube| youtube| in whatsapp)?")
             ||key(desc).matches("(pergunte|perguntar).*meta ai.*(pesquis|busc).*");
+    }
+    static boolean isAdLabel(String raw){
+        String v=key(raw);
+        return v.matches("^(?:anuncio|anunciante|patrocinado|sponsored|ad|reproduzir anuncio|abrir anuncio|visitar site do anunciante)\\b.*")
+            || v.contains("patrocinado") || v.contains("anuncio ·");
+    }
+    static boolean isPlayerPlayControl(String rid,String desc){
+        String d=key(desc);
+        return d.matches("^(?:reproduzir|reproduzir video|tocar|play|play video|continuar|retomar)$")
+            || (rid.contains("play_pause") && d.contains("reproduzir"));
+    }
+    static boolean isPlayerPauseControl(String rid,String desc){
+        String d=key(desc);
+        return d.matches("^(?:pausar|pausar video|pause|pause video)$")
+            || (rid.contains("play_pause") && d.contains("pausar"));
+    }
+    static boolean isPlayerNextControl(String rid,String desc){
+        String d=key(desc);
+        return d.matches("^(?:proximo|proximo video|next|next video)$") || rid.contains("next_button");
+    }
+    static boolean isPlayerPrevControl(String rid,String desc){
+        String d=key(desc);
+        return d.matches("^(?:anterior|video anterior|previous|previous video)$") || rid.contains("previous_button");
     }
     static boolean whatsappTitle(String rid){
         return rid.matches("conversation_contact_name|conversation_title|conversation_header_title|conversation_name|contact_name_title|chat_title|conversation_contact_name_view|conversation_contact_name_text|conversation_toolbar_title|conversation_header_contact_name");
@@ -54,8 +100,8 @@ final class Navigation {
         return rid.matches("contactpicker_row_name|conversations_row_contact_name|contact_name|contact_row_name|search_result_contact_name|conversation_row_contact_name|contact_picker_row_name|contactpicker_row_contact_name|search_row_contact_name|conversation_row_name|row_contact_name|contact_name_text");
     }
     static boolean whatsappComposer(String rid,String hint,String desc){
-        return rid.matches("entry|message_input|conversation_entry|text_entry|compose_text|message_entry|input_message|chat_input")
-            || key(hint).matches("mensagem|message|digite uma mensagem|type a message") ||
-            key(desc).matches("mensagem|message|digite uma mensagem|type a message|campo de mensagem");
+        return rid.matches("entry|message_input|conversation_entry|text_entry|compose_text|message_entry|input_message|chat_input|chat_edit_text")
+            || key(hint).matches("mensagem|message|digite uma mensagem|type a message|escreva uma mensagem")
+            || key(desc).matches("mensagem|message|digite uma mensagem|type a message|campo de mensagem");
     }
 }

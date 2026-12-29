@@ -13,25 +13,40 @@ public final class VoiceOrder {
     static boolean telegram(String pkg){return TG.equals(pkg)||TW.equals(pkg);}
     static boolean chat(String pkg){return whatsapp(pkg)||telegram(pkg);}
     static String appName(String pkg){return telegram(pkg)?"Telegram":whatsapp(pkg)?"WhatsApp":YT.equals(pkg)?"YouTube":"aplicativo";}
-    VoiceOrder recipient(String name){return new VoiceOrder(op,app,name,text,index);}
-    static VoiceOrder forApp(VoiceOrder o,String app){return new VoiceOrder(o.op,app,o.who,o.text,o.index);}
-    static VoiceOrder draft(String app,String who,String text){return new VoiceOrder(Op.SEND,app,who,text,0);}
-    static VoiceOrder follow(String raw){return new VoiceOrder(Op.FOLLOW,"","",raw.trim(),0);}
+
+    VoiceOrder recipient(String name){return new VoiceOrder(op,app,name,text,index,directSend,destructive,next);}
+    VoiceOrder withText(String newText){return new VoiceOrder(op,app,who,newText,index,directSend,destructive,next);}
+    VoiceOrder withNext(VoiceOrder nextStep){return new VoiceOrder(op,app,who,text,index,directSend,destructive,nextStep);}
+    static VoiceOrder forApp(VoiceOrder o,String app){return new VoiceOrder(o.op,app,o.who,o.text,o.index,o.directSend,o.destructive,o.next);}
+    static VoiceOrder draft(String app,String who,String text){return new VoiceOrder(Op.SEND,app,who,text,0,true,false,null);}
+    static VoiceOrder followSend(String app,String who,String text,boolean direct){return new VoiceOrder(Op.SEND,app,who,text,0,direct,false,null);}
+    static VoiceOrder writeOnly(String app,String who,String text){return new VoiceOrder(Op.WRITE,app,who,text,0,false,false,null);}
+    static VoiceOrder follow(String raw){return new VoiceOrder(Op.FOLLOW,"","",raw.trim(),0,false,false,null);}
+
     public enum Op {
         OPEN, SEARCH, SUBMIT, CONTACT, WRITE, SEND, CONFIRM, CANCEL, READ, RESULT,
-        DOWN, UP, BACK, PAUSE, PLAY, NEXT, PREV, HELP, LAUNCH, TAP, HOME, LIST, INTERNET, FOLLOW
+        DOWN, UP, BACK, PAUSE, PLAY, NEXT, PREV, HELP, LAUNCH, TAP, HOME, LIST, INTERNET, FOLLOW,
+        PREV_APP, CORRECT, CLEAR_TEXT, DANGEROUS
     }
     public final Op op;
     public final String app, who, text;
     public final int index;
-    private VoiceOrder(Op op, String app, String who, String text, int index) {
+    public final boolean directSend;
+    public final boolean destructive;
+    public final VoiceOrder next;
+
+    private VoiceOrder(Op op, String app, String who, String text, int index, boolean directSend, boolean destructive, VoiceOrder next) {
         this.op = op;
         this.app = app;
         this.who = who;
         this.text = text;
         this.index = index;
+        this.directSend = directSend;
+        this.destructive = destructive;
+        this.next = next;
     }
-    private static VoiceOrder simple(Op op) { return new VoiceOrder(op,"","","",0); }
+    private static VoiceOrder simple(Op op) { return new VoiceOrder(op,"","","",0,false,false,null); }
+
     static final String YOU = "you\\s*tube";
     static final String ZAP = "(?:uats(?:ap|ape)?|whats?\\s*app?|wats?\\s*app?|whats|zap(?:\\s*zap)?)";
     static final String TG_WORD="(?:tele\\s*gra[mn]|telegram|telegr[aã])";
@@ -48,19 +63,32 @@ public final class VoiceOrder {
     private static final Pattern CONTACT = Pattern.compile("^(?:(?:"+SEND+"\\s+(?:"+MSG+"\\s+)?|"
             +"(?:abr[ae]|abrir)\\s+(?:(?:a|o)\\s+)?(?:conversa|chat)\\s+)(?:"
             +IN+CHAT+"\\s+)?(?:"+TO+"|(?:com o|com a|com|do|da|de)\\s+))(.+)$",FLAGS);
-    private static final Pattern RESULT = Pattern.compile("^(?:abr[ae]|abrir|toca|toque|selecion[ae]|clica|clique|reproduz[ae]?|coloc[ae]|coloque|d[aá] play)"
-            +"\\s+(?:(?:em|o|no|na|a)\\s+)?(?:(?:v[ií]deo|resultado|item|m[uú]sica)\\s+)?"
-            +"(?:n[uú]mero\\s+)?(primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|quint[oa]|um|dois|tr[eê]s|quatro|cinco|[1-9])"
-            +"(?:[oºª°])?(?:\\s+(?:resultado|item|v[ií]deo|m[uú]sica))?(?:\\s+(?:do|no)\\s+"+YOU+")?$", FLAGS);
-    private static final String OPEN = "(?:abr[ae]|abrir|inici[ae]|iniciar|vai (?:pro|para o)|entr[ae] n[oa])\\s+(?:(?:o|a|meu|minha)\\s+)?(?:(?:aplicativo|app)\\s+)?";
+    private static final Pattern RESULT = Pattern.compile("^(?:abr[ae]|abrir|toca|toque|selecion[ae]|selecionar|clica|clique|reproduz[ae]?|coloc[ae]|coloque|d[aá] play|escolh[ae])"
+            +"\\s+(?:(?:em|o|no|na|a)\\s+)?(?:(?:v[ií]deo|resultado|item|m[uú]sica|op[cç][aã]o)\\s+)?"
+            +"(?:n[uú]mero\\s+)?(primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|quint[oa]|sext[oa]|um|dois|tr[eê]s|quatro|cinco|seis|[1-6])"
+            +"(?:[oºª°])?(?:\\s+(?:resultado|item|v[ií]deo|m[uú]sica|op[cç][aã]o))?(?:\\s+(?:do|no)\\s+"+YOU+")?$", FLAGS);
+    private static final String OPEN = "(?:abr[ae]|abrir|inici[ae]|iniciar|vai\\s+(?:l[aá]\\s+)?(?:pro|para o|no|na)|entr[ae]\\s+n[oa]|acess[ae]|acessar)\\s+(?:(?:o|a|meu|minha)\\s+)?(?:(?:aplicativo|app)(?:\\s+(?:de|da|do))?\\s+)?";
+    private static final String FILLER_TAIL = "(?:\\s+(?:para\\s+mim|pra\\s+mim|por\\s+favor|agora|a[ií]|logo|r[aá]pido|aqui|por\\s+gentileza))+";
+    private static final String NO_SEND_TAIL = "(?:,?\\s*(?:mas\\s+)?(?:n[aã]o\\s+(?:envi[ea]|mand[ea])|sem\\s+(?:enviar|mandar)|deix[ea]\\s+(?:como\\s+)?rascunho|s[oó]\\s+digite(?:\\s+isso)?))";
+    private static final Pattern NO_SEND_PATTERN = Pattern.compile(NO_SEND_TAIL + "[.!?\\s]*$", FLAGS);
+
     private static final Pattern CHAIN = Pattern.compile("^"+OPEN+"("+YOU+"|"+CHAT+")"
             +"[.,:;! ]+(?:(?:e|agora|depois|em seguida|por favor)\\s*,?\\s+){0,3}"
-            +"((?:"+SEND+"|"+SEARCH+"|digite|digita|escreva|escreve)\\s+.+)$",FLAGS);
+            +"((?:"+SEND+"|"+SEARCH+"|digite|digita|escreva|escreve|cliqu(?:e|a)|toqu(?:e|a)|apert(?:e|a)|selecion(?:e|a)|abr(?:e|a)|rol(?:e|a)|desc(?:e|a)|sob(?:e|a)|paus(?:e|a)|continu(?:e|a)|d[aá]\\s+play|play|mostr(?:e|a)|list(?:e|a)|apagu(?:e|a)|exclu(?:a|i)|delet(?:e|a)|limp(?:e|a))\\b.*)$",FLAGS);
+
+    private static final Pattern GENERIC_CHAIN = Pattern.compile("^"+OPEN+"([^.,:;!]{2,40}?)"
+            +"\\s*(?:,|\\be\\b|\\bdepois\\b|\\bem\\s+seguida\\b|\\bagora\\b)\\s*"
+            +"((?:"+SEARCH+"|digite|digita|escreva|escreve|cliqu(?:e|a)|toqu(?:e|a)|apert(?:e|a)|selecion(?:e|a)|rol(?:e|a)|desc(?:e|a)|sob(?:e|a)|mostr(?:e|a)|apagu(?:e|a)|exclu(?:a|i)|delet(?:e|a)|limp(?:e|a))\\b.*)$",FLAGS);
+
     private static final Pattern BODY_FIRST = Pattern.compile("^(?:"+SEND+"|d[aeáê])\\s+(?:(?:no|pelo)\\s+"+CHAT+"\\s+)?"
             +"(.+?)\\s+(?:para|pra|pro|ao|à)\\s+(?:(?:o|a)\\s+)?(.+)$",FLAGS);
     private static final Pattern LAUNCH = Pattern.compile("^"+OPEN+"(.{1,90})$",FLAGS);
     private static final Pattern TAP = Pattern.compile("^(?:toque|toca|tocar|clique|clica|clicar|aperte|aperta|selecione|seleciona)"
             +"\\s+(?:(?:em|no|na|o|a)\\s+)?(?:bot[aã]o\\s+)?[\"“]?(.{1,90}?)[\"”]?$",FLAGS);
+    private static final Pattern DESTRUCTIVE = Pattern.compile(
+            "\\b(?:apag(?:ar|ue|a)\\s+(?:tudo\\b|(?:(?:todas?\\s+as?|todos?\\s+os?|o|a|os|as|meu|minha|meus|minhas|esse|essa)\\s+)*(?:conta|mensagens?|conversas?|fotos?|arquivos?|hist[oó]rico|v[ií]deos?|contatos?|dados|cache))|exclu(?:ir|a|i)|delet(?:ar|e|a)|desinstal(?:ar|e|a)|limp(?:ar|e|a)\\s+(?:(?:o|a|os|as|todo\\s+o|toda\\s+a)\\s+)*(?:hist[oó]rico|tudo|dados|cache)|format(?:ar|e|a)|zer(?:ar|e|a))\\b",
+            FLAGS);
+
     static String contactKey(String v) {
         return key(v).replaceFirst("\\s+\\((?:voce|you|eu)\\)$","")
                 .replaceAll("[-‐‑–.,]+"," ").replaceAll("\\s+"," ").trim();
@@ -84,15 +112,19 @@ public final class VoiceOrder {
         return body;
     }
     public String summary(){
+        if (destructive || op == Op.DANGEROUS) return "Proteção: ação destrutiva exige confirmação manual";
         switch(op){
             case SEND:return who.isEmpty()?"Revisar mensagem":appName(app)+" • destinatário reconhecido";
             case CONTACT:return appName(app)+" • procurar conversa";
             case SEARCH:return "Pesquisa reconhecida";
-            case LAUNCH:case OPEN:return "Abertura de aplicativo";
+            case LAUNCH:case OPEN:return next != null ? "Sequência em " + (app.isEmpty() ? text : appName(app)) : "Abertura de aplicativo";
             case WRITE:return "Digitação reconhecida";
             case CONFIRM:return "Conferir autorização de envio";
             case HELP:return "Frase incompleta";
             case TAP:return "Toque por nome";
+            case PREV_APP:return "Voltar ao app anterior";
+            case CORRECT:return "Corrigir texto";
+            case CLEAR_TEXT:return "Limpar campo de texto";
             default:return "Navegação por voz";
         }
     }
@@ -106,11 +138,20 @@ public final class VoiceOrder {
     private static String cleanName(String s) {
         return stripApp(s.trim(),CHAT).replaceFirst("[.?!]+$","").trim();
     }
+    private static String stripFillerTail(String s) {
+        return s.replaceFirst("(?iu)" + FILLER_TAIL + "$", "").trim();
+    }
     static String chatTarget(String s) {
         String v=key(s);
         if(v.matches(".*\\b"+TG_WORD+"\\b.*"))return TG;
         if(v.matches(".*\\b"+ZAP+"\\b.*"))return WA;
         return "";
+    }
+    private static boolean hasNoSendTail(String raw) {
+        return NO_SEND_PATTERN.matcher(raw.trim()).find();
+    }
+    private static String stripNoSendTail(String raw) {
+        return NO_SEND_PATTERN.matcher(raw.trim()).replaceFirst("").trim();
     }
     static VoiceOrder parse(String input) {
         String raw = Normalizer.normalize(input,Normalizer.Form.NFC).trim().replaceAll("\\s+"," ");
@@ -119,86 +160,142 @@ public final class VoiceOrder {
                .replaceFirst("(?iu)^(?:agora|por favor|pode)[,!: ]+","");
         String s=raw.replaceFirst("[.!?]+$","").replaceFirst("(?iu),?\\s+por favor$","");
         String k=key(s);
-        if(k.matches("pare|para|parar|cancela|cancelar|cancele|deixa pra la|deixa para la|nao envie|nao envia|nao mande|nao manda|cancela o envio")) return simple(Op.CANCEL);
+        if(k.matches("pare|para|parar|cancela|cancelar|cancele|deixa pra la|deixa para la|nao envie|nao envia|nao mande|nao manda|cancela o envio|esquece|esquece isso")) return simple(Op.CANCEL);
         if(k.equals("confirmo o envio") && key(input).replaceFirst("[.!?]+$","").matches("(?:(?:oi )?clarice[, ]+)?confirmo o envio")) return simple(Op.CONFIRM);
         if(k.matches(SEARCH+"|confirmar pesquisa|confirma a pesquisa|confirme a pesquisa|pesquisar agora")) return simple(Op.SUBMIT);
+
+        if(DESTRUCTIVE.matcher(s).find()) {
+            return new VoiceOrder(Op.DANGEROUS, "", "", raw, 0, false, true, null);
+        }
+
         raw=raw.replaceFirst("(?iu)^(?:"+OPEN+")("+CHAT+"|"+YOU+") do meu celular\\b","abra $1");
         Matcher before=Pattern.compile("^(?:no|pelo) ("+CHAT+")[, ]+("+SEND+" .+)$",FLAGS).matcher(raw);
         if(before.matches())raw="abra "+before.group(1)+" e "+before.group(2);
         Matcher browser=Pattern.compile("^"+OPEN+"(?:navegador|chrome|google)[, ]+(?:e )?"+SEARCH+" (?:no google |na internet )?(?:por )?(.+)$",FLAGS).matcher(raw);
-        if(browser.matches())return new VoiceOrder(Op.INTERNET,"","",browser.group(1),0);
+        if(browser.matches())return new VoiceOrder(Op.INTERNET,"","",browser.group(1),0,false,false,null);
+
         Matcher combined = CHAIN.matcher(raw);
         if(combined.matches()){
             String part=combined.group(2);
             VoiceOrder next=parse(part);
             String target=key(combined.group(1)).matches(YOU)?YT:chatTarget(combined.group(1));
             if(next==null||(!next.app.isEmpty()&&!next.app.equals(target)))return simple(Op.HELP);
-            if(chat(target)&&next.op==Op.WRITE)return draft(target,"",next.text);
-            if(next.op==Op.SEARCH||next.op==Op.WRITE||(chat(target)&&!next.who.isEmpty()))
-                return new VoiceOrder(next.op,target,next.who,next.text,0);
-            return null;
+            if(next.destructive) return new VoiceOrder(Op.DANGEROUS, target, "", raw, 0, false, true, null);
+            if(next.next == null && (next.op==Op.SEARCH || (next.op==Op.WRITE && next.who.isEmpty()) || (chat(target)&&next.op==Op.SEND&&!next.who.isEmpty())))
+                return new VoiceOrder(next.op,target,next.who,next.text,0,next.directSend,false,null);
+            return new VoiceOrder(Op.OPEN, target, "", "", 0, false, false, forApp(next, target));
         }
-        if(k.matches(OPEN+TG_WORD))return new VoiceOrder(Op.OPEN,TG,"","",0);
-        if(k.matches(OPEN+ZAP+" (?:business|comercial)"))return new VoiceOrder(Op.OPEN,WB,"","",0);
-        if(k.matches(OPEN+"(?:meu )?"+ZAP))return new VoiceOrder(Op.OPEN,WA,"","",0);
-        if(k.matches(OPEN+YOU))return new VoiceOrder(Op.OPEN,YT,"","",0);
+
+        Matcher gChain = GENERIC_CHAIN.matcher(raw);
+        if (gChain.matches()) {
+            String appLabel = stripFillerTail(gChain.group(1).trim());
+            String tail = gChain.group(2).trim();
+            VoiceOrder tailOrder = parse(tail);
+            if (tailOrder != null) {
+                if (tailOrder.destructive) return new VoiceOrder(Op.DANGEROUS, "", "", raw, 0, false, true, null);
+                if (key(appLabel).matches("(?:o\\s+|a\\s+)?(?:navegador|chrome|google)") && tailOrder.op == Op.SEARCH) {
+                    return new VoiceOrder(Op.INTERNET, "", "", tailOrder.text, 0, false, false, null);
+                }
+                return new VoiceOrder(Op.LAUNCH, "", "", appLabel, 0, false, false, tailOrder);
+            }
+        }
+
+        String openStripped = stripFillerTail(s);
+        String kOpen = key(openStripped);
+        if(kOpen.matches(OPEN+TG_WORD))return new VoiceOrder(Op.OPEN,TG,"","",0,false,false,null);
+        if(kOpen.matches(OPEN+ZAP+" (?:business|comercial)"))return new VoiceOrder(Op.OPEN,WB,"","",0,false,false,null);
+        if(kOpen.matches(OPEN+"(?:meu )?"+ZAP))return new VoiceOrder(Op.OPEN,WA,"","",0,false,false,null);
+        if(kOpen.matches(OPEN+YOU))return new VoiceOrder(Op.OPEN,YT,"","",0,false,false,null);
+
         Matcher web=Pattern.compile("^(?:(?:na internet|no google|na web)[, ]+"+SEARCH+"|"+SEARCH+" (?:na internet|no google|na web))[, :]+(?:por )?(.+)$",FLAGS).matcher(s);
-        if(web.matches())return new VoiceOrder(Op.INTERNET,"","",web.group(1),0);
+        if(web.matches())return new VoiceOrder(Op.INTERNET,"","",web.group(1),0,false,false,null);
         web=Pattern.compile("^"+SEARCH+" (?:por )?(.+) (?:na internet|no google|na web)$",FLAGS).matcher(s);
-        if(web.matches())return new VoiceOrder(Op.INTERNET,"","",web.group(1),0);
+        if(web.matches())return new VoiceOrder(Op.INTERNET,"","",web.group(1),0,false,false,null);
+
+        if (k.matches("(?:so\\s+)?(?:digite|escreva)\\s+(?:esse\\s+)?texto\\s*[:,]?.*") && hasNoSendTail(s)) {
+            String bodyOnly = stripNoSendTail(s).replaceFirst("(?iu)^(?:s[oó]\\s+)?(?:digite|escreva)\\s+(?:esse\\s+texto\\s*[:,]?\\s*)?", "").trim();
+            return writeOnly("", "", bodyOnly);
+        }
+
         Matcher chatText=Pattern.compile("^(?:(?:no|pelo) ("+CHAT+")[, :]+(?:digit[ae]|escrev[ae]|diga|digitar)|(?:digit[ae]|escrev[ae]|diga|digitar) (?:no|pelo) ("+CHAT+"))[, :]+(?:a mensagem[, :]+)?(.+)$",FLAGS).matcher(raw);
         if(chatText.matches()){
             String pkg=chatTarget(chatText.group(1)==null?chatText.group(2):chatText.group(1));
-            String body=chatText.group(3).replaceFirst("(?iu)^tipo[, ]+","");
+            String rawBody=chatText.group(3).replaceFirst("(?iu)^tipo[, ]+","");
+            boolean explicitNoSend = hasNoSendTail(rawBody);
+            String body = stripNoSendTail(rawBody).replaceFirst("[.!?]+$","").trim();
+            if (rawBody.trim().endsWith("?") && !explicitNoSend) body = rawBody.trim();
             if(key(body).matches("(?:pra|pro|para|ao) .*")){
                 VoiceOrder msg=parse("envie "+body);
                 if(msg==null||msg.op!=Op.SEND)return simple(Op.HELP);
-                return forApp(msg,pkg);
+                return explicitNoSend ? writeOnly(pkg, msg.who, msg.text) : forApp(msg,pkg);
             }
-            return draft(pkg,"",body);
+            if (explicitNoSend) return writeOnly(pkg, "", body);
+            return new VoiceOrder(Op.SEND, pkg, "", body, 0, false, false, null);
         }
-        if(k.matches("(?:o )?que (?:voce |ce |tu )?(?:ve|esta vendo|ta vendo|enxerga)(?: (?:na|nessa|na minha) tela)?|qual (?:aplicativo|app) (?:esta|ta) aberto|descrev[ae] a tela|o que tem na tela|ler a tela")) return simple(Op.READ);
+
+        if(k.matches("(?:o )?que (?:voce |ce |tu )?(?:ve|esta vendo|ta vendo|enxerga|aparece)(?: (?:na|nessa|na minha) tela)?|o que aparece na minha tela|qual (?:aplicativo|app) (?:esta|ta) aberto|descrev[ae] (?:a tela|o que voce esta vendo|o que esta na tela)|o que tem na tela|ler a tela")) return simple(Op.READ);
+        if(k.matches("(?:volt(?:e|a|ar)|ir)\\s+(?:para|pro)\\s+(?:o\\s+)?(?:aplicativo|app)\\s+anterior")) return simple(Op.PREV_APP);
         if(k.matches("(?:(?:va|vai|ir|volte|volta|voltar) (?:pra |para a |a )?)?(?:tela inicial|inicio do celular|home)"))return simple(Op.HOME);
         if(k.matches("(?:mostre|mostra|liste|listar|quais sao)(?: os)? (?:botoes|controles|nomes dos botoes)(?: da tela| visiveis)?"))return simple(Op.LIST);
         if(k.matches("(?:volta|volte|voltar)(?: (?:uma tela|pra tras|para tras))?")) return simple(Op.BACK);
         if(k.matches("(?:(?:role|rola|rolar|desce|desca|deslize)(?: a (?:tela|pagina|lista))?(?: (?:para |pra )?baixo)?|proxima pagina)")) return simple(Op.DOWN);
         if(k.matches("(?:sobe|suba|subir)(?: a (?:tela|pagina|lista))?|(?:role|rola|rolar|deslize)(?: a (?:tela|pagina|lista))? (?:para |pra )?cima")) return simple(Op.UP);
         if(k.matches("(?:pausa|pause|pausar)(?: (?:o video|a musica|a reproducao))?")) return simple(Op.PAUSE);
-        if(k.matches("(?:continue|continua|retome|retoma|da play|play)(?: (?:o video|a musica|a reproducao))?")) return simple(Op.PLAY);
+        if(k.matches("(?:continue|continua|retome|retoma|da play|de play|play|despaus[ae])(?: (?:o video|a musica|a reproducao))?")) return simple(Op.PLAY);
         if(k.matches("proximo video|proxima musica")) return simple(Op.NEXT);
         if(k.matches("video anterior|musica anterior")) return simple(Op.PREV);
         if(k.matches("(?:abr[ae]|abrir|inici[ae]|vai (?:pro|para o)|entr[ae] no) (?:o )?(?:"+YOU+"|"+ZAP+")"))
-            return new VoiceOrder(Op.OPEN, k.matches(".*"+YOU)?YT:WA,"","",0);
+            return new VoiceOrder(Op.OPEN, k.matches(".*"+YOU)?YT:WA,"","",0,false,false,null);
 
         Matcher m=RESULT.matcher(s);
         if(m.matches()){
             String n=key(m.group(1));
-            String[] nums={"","primeir|um","segund|dois","terceir|tres","quart|quatro","quint|cinco"};
+            String[] nums={"","primeir|um","segund|dois","terceir|tres","quart|quatro","quint|cinco","sext|seis"};
             int i=1; while(i<nums.length&&!n.matches("(?:"+nums[i]+")[oa]?")) i++;
             if(i==nums.length)i=Integer.parseInt(n);
-            return new VoiceOrder(Op.RESULT,YT,"","",i);
+            String targetApp = key(s).matches(".*\\b"+YOU+"\\b.*") ? YT : "";
+            return new VoiceOrder(Op.RESULT,targetApp,"","",i,false,false,null);
         }
         m=TAP.matcher(s);
-        if(m.matches())return new VoiceOrder(Op.TAP,"","",m.group(1).trim(),0);
-        // Nada aqui submete um envio. Uma ordem SEND cria somente um rascunho.
+        if(m.matches())return new VoiceOrder(Op.TAP,"","",m.group(1).trim(),0,false,false,null);
+
         String destination=chatTarget(s);
         m=DIRECT.matcher(raw);
-        if(m.matches())return new VoiceOrder(Op.SEND,chatTarget(raw.substring(0,m.start(2))),cleanName(m.group(1)),m.group(2).trim(),0);
+        if(m.matches())return new VoiceOrder(Op.SEND,chatTarget(raw.substring(0,m.start(2))),cleanName(m.group(1)),m.group(2).trim(),0,true,false,null);
         m=CONTACT.matcher(s);
-        if(m.matches())return new VoiceOrder(Op.CONTACT,destination,cleanName(m.group(1)),"",0);
+        if(m.matches()){
+            boolean wantsSend = key(s).matches("^(?:mand[ae]|envi[ae]|mandar|enviar|diga)\\b.*");
+            return new VoiceOrder(Op.CONTACT,destination,cleanName(m.group(1)),"",0,wantsSend,false,null);
+        }
         m=BODY_FIRST.matcher(s);
         if(m.matches() && !key(m.group(1)).matches(MSG) && !key(m.group(1)).matches("(?:no |pelo )?"+CHAT)
                 && !key(m.group(1)).matches("(?:para|pra|pro|ao|a) .*")){
             String name=cleanName(m.group(2)), body=spokenBody(m.group(1));
             if(name.isEmpty()||body.isEmpty()||name.length()>100 || name.matches(".*[,;:].*")
                     ||key(name).matches(".*\\b(?:pra|para|pro|dizendo|falando|e depois)\\b.*"))return simple(Op.HELP);
-            return new VoiceOrder(Op.SEND,destination,name,body,0);
+            return new VoiceOrder(Op.SEND,destination,name,body,0,true,false,null);
         }
         if(k.startsWith("diga "))return null;
-        if(k.matches("(?:"+SEND+"|pode enviar|pode mandar)(?: "+MSG+")?"))return new VoiceOrder(Op.SEND,"","","",0);
+        if(k.matches("(?:"+SEND+"|pode enviar|pode mandar)(?: "+MSG+")?"))return new VoiceOrder(Op.SEND,"","","",0,true,false,null);
+        Matcher sendNoWho=Pattern.compile("^"+SEND+"\\s+(?:"+IN+CHAT+"\\s+)?(?:"+MSG+"\\s+)?(?:dizendo|falando|escrevendo|com o texto|com a mensagem|que|:)\\s*(.+)$",FLAGS).matcher(raw);
+        if(sendNoWho.matches()){
+            String pkg=chatTarget(raw.substring(0,sendNoWho.start(1)));
+            String bodyTxt=sendNoWho.group(1).replaceFirst("(?iu)^que\\s+","").replaceFirst("[.!?]+$","").trim();
+            if(!bodyTxt.isEmpty())return new VoiceOrder(Op.SEND,pkg,"",bodyTxt,0,true,false,null);
+        }
         if(k.matches(SEND+"\\s+.*"))return simple(Op.HELP);
-        m=Pattern.compile("^(?:digit[ae]|digitar|escrev[ae]|escrever|coloca no campo|preencha o campo)(?:\\s+(?:a mensagem|o texto))?[, :]+(.+)$",FLAGS).matcher(raw);
-        if(m.matches())return new VoiceOrder(Op.WRITE,"","",m.group(1).trim(),0);
+
+        if(k.matches("(?:apagu(?:e)|apag(?:ar|a)|limp(?:ar|e|a))\\s+(?:o\\s+)?(?:texto|campo|pesquisa|busca|rascunho)"))
+            return simple(Op.CLEAR_TEXT);
+        Matcher corr=Pattern.compile("^(?:corrij[ae]|corrigir|troc(?:a|ar|que)|alter(?:a|ar|e))\\s+(?:o\\s+texto\\s+)?(?:para|por)\\s+(.+)$",FLAGS).matcher(s);
+        if(corr.matches()) return new VoiceOrder(Op.CORRECT,"","",corr.group(1).trim(),0,false,false,null);
+
+        m=Pattern.compile("^(?:s[oó]\\s+)?(?:digit[ae]|digitar|escrev[ae]|escrever|coloca no campo|preencha o campo|deix[ae]\\s+como\\s+rascunho)(?:\\s+(?:a mensagem|o texto|esse texto))?[, :]+(.+)$",FLAGS).matcher(raw);
+        if(m.matches()){
+            String typed = stripNoSendTail(m.group(1).trim());
+            return writeOnly("", "", typed);
+        }
+
         m=Pattern.compile("^(?:no ("+YOU+"|"+CHAT+")[, ]+)?"+SEARCH+"(?:\\s+(?:por|pelo|pela))?[, :]+(.+)$",FLAGS).matcher(s);
         if(m.matches()){
             String term=m.group(2).trim();
@@ -209,10 +306,10 @@ public final class VoiceOrder {
                 if(!term.equals(trimmed)){app=a.equals(YOU)?YT:a.equals(TG_WORD)?TG:WA;term=trimmed;}
             }
             term=term.replaceFirst("(?iu)^(?:por\\s+)?(?:(?:a|o|uma?|um)\\s+)?(?:m[uú]sica|v[ií]deo)(?:\\s+(?:chamad[oa]|com o nome))?\\s+","");
-            return new VoiceOrder(Op.SEARCH,app,"",term.trim(),0);
+            return new VoiceOrder(Op.SEARCH,app,"",term.trim(),0,false,false,null);
         }
-        m=LAUNCH.matcher(s);
-        if(m.matches())return new VoiceOrder(Op.LAUNCH,"","",m.group(1).trim(),0);
+        m=LAUNCH.matcher(openStripped);
+        if(m.matches())return new VoiceOrder(Op.LAUNCH,"","",stripFillerTail(m.group(1).trim()),0,false,false,null);
         return null;
     }
 }

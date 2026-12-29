@@ -101,6 +101,12 @@ public final class AndroidWindowTest {
             f.run(parse("Confirmo o envio"),adapter);
             inst.waitForIdleSync();
             assertEquals(1,taps.get());
+            // Verify R2 no-send draft never sends and keeps text clean
+            String noSendMsg = f.run(parse("Digite no WhatsApp boa tarde sem enviar"), adapter);
+            assertFalse(f.awaiting());
+            inst.runOnMainSync(() -> assertEquals("boa tarde", field.getText().toString()));
+            assertEquals(1, taps.get());
+            assertTrue(noSendMsg.contains("Rascunho"));
             assertTrue(adapter.scroll(screen().screen,false));
             SystemClock.sleep(800);
             inst.runOnMainSync(()->assertTrue(list.getScrollY()>0));

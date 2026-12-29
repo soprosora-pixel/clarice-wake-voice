@@ -21,7 +21,7 @@ class ControlPanel(private val host: MainActivity) {
     }
     private fun note(value: String) = TextView(host).apply {
         text = value
-        textSize = 16f
+        textSize = 15f
         setPadding(0, dp(6), 0, dp(6))
     }
     private fun tell(s: String) = Toast.makeText(host, s, Toast.LENGTH_LONG).show()
@@ -40,38 +40,161 @@ class ControlPanel(private val host: MainActivity) {
         } catch (_: Exception) { /* User may type the selected number instead. */ }
         favorite(name, phone)
     }
+
     fun show() {
-        val options = arrayOf("Testar na tela", "Interpretar uma frase", "Outros apps", "Vincular contato do WhatsApp",
-            "Apagar contatos vinculados", "Testar voz e nomes", "Como comandar")
-        AlertDialog.Builder(host).setTitle("Testes e apps • 1.6")
-            .setItems(options) { _, i -> when(i) {
+        val sttLabel = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) "Híbrido (Android + Whisper)" else "Atual (Gateway)"
+        val sendLabel = if (PhoneDirectory.isDirectSendEnabled(host)) "Direto (Jarvis 1.7)" else "Confirmação (1.6)"
+        val options = arrayOf(
+            "Testar na tela",
+            "Interpretar uma frase",
+            "Outros apps",
+            "Motor de voz: $sttLabel",
+            "Envio de mensagens: $sendLabel",
+            "Vocabulário pessoal",
+            "Vincular contato do WhatsApp",
+            "Apagar contatos vinculados",
+            "Testar voz e nomes",
+            "Ensaio / Instrumentação",
+            "Como comandar"
+        )
+        AlertDialog.Builder(host).setTitle("Testes e apps • 1.7")
+            .setItems(options) { _, i -> when (i) {
                 0 -> testScreen()
                 1 -> parseExample()
                 2 -> apps()
-                3 -> try {
+                3 -> toggleSttMode()
+                4 -> toggleSendMode()
+                5 -> personalVocabDialog()
+                6 -> try {
                     choose.launch(Intent(Intent.ACTION_PICK).apply { type = Phone.CONTENT_TYPE })
                 } catch (_: Exception) { favorite("", "") }
-                4 -> AlertDialog.Builder(host).setTitle("Remover vínculos locais?")
+                7 -> AlertDialog.Builder(host).setTitle("Remover vínculos locais?")
                     .setMessage("Os contatos da agenda e as conversas ficam intactos.")
-                    .setPositiveButton("Remover"){_,_->PhoneDirectory.forgetFavorites(host)}
-                    .setNegativeButton("Cancelar",null).show()
-                5 -> voiceLab()
-                else -> AlertDialog.Builder(host).setTitle("Comandos de voz")
-                    .setMessage("Comece com “Oi Clarice”. Espere a resposta terminar antes do próximo comando.\n\n" +
-                       "“Abra o WhatsApp e mande um oi pra Ana.” Confira o rascunho. Diga “confirmo o envio” em 30 segundos ou “cancelar”.\n\n" +
-                       "“Digite no Telegram boa tarde, tudo bem?” Se ela pedir um nome, diga o nome da conversa.\n\n" +
-                       "“Abra o YouTube.” “Pesquise Asa Branca.” “Abra o segundo resultado.”\n\n" +
-                       "“Pesquise na internet a previsão do tempo.”\n\n" +
-                       "Em Outros apps, marque os apps desejados. Depois diga “Abra o Relógio”, “Mostre os botões”, “Toque em cronômetro”, “Role para baixo” ou “Volte”. Para ditar, selecione um campo vazio e diga “Digite” e o texto. Diga “Pare” para interromper.")
-                    .setPositiveButton("Entendi",null).show()
+                    .setPositiveButton("Remover") { _, _ -> PhoneDirectory.forgetFavorites(host) }
+                    .setNegativeButton("Cancelar", null).show()
+                8 -> voiceLab()
+                9 -> instrumentationDialog()
+                else -> AlertDialog.Builder(host).setTitle("Comandos de voz (Jarvis 1.7)")
+                    .setMessage("Comece com “Oi Clarice” e continue falando naturalmente na sessão ativa.\n\n" +
+                       "• Abrir apps: “Abre o zap pra mim”, “Abra o YouTube e clique na lupa”, “Volte para o aplicativo anterior”.\n\n" +
+                       "• YouTube: “Pesquise vídeos de natureza”, “Abra o segundo vídeo”, “Dá play”, “Pausa”, “Próximo vídeo”, “Desce a tela”.\n\n" +
+                       "• WhatsApp e Telegram:\n" +
+                       "  - Envio direto (1.7): “Envie um oi para Ana Silva”. Confira o modo em Testes e apps se preferir pedir “confirmo o envio” (modo 1.6).\n" +
+                       "  - Só digitar / rascunho: “Digite boa tarde, mas não envie”, “Digite no WhatsApp boa tarde sem enviar”, “Deixe como rascunho”.\n\n" +
+                       "• Outros apps e internet: “Abra o navegador e pesquise o clima de amanhã”, “O que aparece na minha tela?”, “Mostre os botões”, “Toque em ...”.\n\n" +
+                       "• Proteção: Exclusões e compras nunca são executadas sozinhas. Diga “Clarice, para”, “Cancela” ou “Deixa pra lá” a qualquer momento.")
+                    .setPositiveButton("Entendi", null).show()
             }}.setNegativeButton("Fechar", null).show()
     }
+
+    private fun toggleSttMode() {
+        val modes = arrayOf("Híbrido (Android pt-BR + Whisper Local)", "Atual (Gateway /audio)")
+        val cur = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) 0 else 1
+        AlertDialog.Builder(host).setTitle("Seletor do motor de reconhecimento")
+            .setSingleChoiceItems(modes, cur) { dlg, which ->
+                val next = if (which == 0) PhoneDirectory.STT_MODE_HYBRID else PhoneDirectory.STT_MODE_LEGACY
+                PhoneDirectory.setSttMode(host, next)
+                tell("Motor alterado para: ${modes[which]}")
+                dlg.dismiss()
+            }
+            .setNegativeButton("Fechar", null).show()
+    }
+
+    private fun toggleSendMode() {
+        val modes = arrayOf("Jarvis Direto (1.7 • envia ordem completa inequívoca)", "Clássico (1.6 • sempre pede 'confirmo o envio')")
+        val cur = if (PhoneDirectory.isDirectSendEnabled(host)) 0 else 1
+        AlertDialog.Builder(host).setTitle("Modo de envio de mensagens")
+            .setSingleChoiceItems(modes, cur) { dlg, which ->
+                PhoneDirectory.setDirectSendEnabled(host, which == 0)
+                tell("Modo de envio atualizado.")
+                dlg.dismiss()
+            }
+            .setNegativeButton("Fechar", null).show()
+    }
+
+    private fun personalVocabDialog() {
+        val prefs = PhoneDirectory.personalVocab(host)
+        val box = body()
+        val types = arrayOf("Apelido de app (app:)", "Atalho de comando (cmd:)")
+        val spinner = Spinner(host).apply {
+            adapter = ArrayAdapter(host, android.R.layout.simple_spinner_dropdown_item, types)
+        }
+        val spoken = EditText(host).apply { hint = "Como você fala (ex: meu editor)" }
+        val target = EditText(host).apply { hint = "Alvo real (ex: CapCut)" }
+        val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        fun refresh() {
+            list.removeAllViews()
+            for ((k, v) in prefs.all.toSortedMap()) {
+                list.addView(Button(host).apply {
+                    text = "Remover  $k → $v"
+                    isAllCaps = false
+                    setOnClickListener { prefs.edit().remove(k).apply(); refresh() }
+                })
+            }
+        }
+        box.addView(note("Vocabulário pessoal local (nunca enviado ao GitHub)."))
+        box.addView(spinner)
+        box.addView(spoken)
+        box.addView(target)
+        box.addView(Button(host).apply {
+            text = "Salvar atalho local"
+            setOnClickListener {
+                val pfx = if (spinner.selectedItemPosition == 0) PersonalVocab.PREFIX_APP else PersonalVocab.PREFIX_CMD
+                val k = pfx + PersonalVocab.normalizeKey(spoken.text.toString())
+                val v = target.text.toString().trim()
+                if (spoken.text.isNullOrBlank() || v.isBlank()) {
+                    tell("Preencha os dois campos.")
+                } else {
+                    prefs.edit().putString(k, v).apply()
+                    spoken.text.clear(); target.text.clear(); refresh()
+                }
+            }
+        })
+        box.addView(list)
+        refresh()
+        AlertDialog.Builder(host).setTitle("Vocabulário pessoal")
+            .setView(ScrollView(host).apply { addView(box) })
+            .setPositiveButton("Fechar", null).show()
+    }
+
+    private fun instrumentationDialog() {
+        val diag = WakeWordService.lastSpeechDiagnostics
+        val traces = WakeWordService.recentTraces()
+        val msg = buildString {
+            append("=== MOTOR DE FALA ===\n")
+            if (diag != null) {
+                append("API: ${diag.apiLevel} | Rec: ${diag.recognitionAvailable} | OnDevice: ${diag.onDeviceAvailable}\n")
+                append("pt-BR instalado: ${diag.ptBrOnDeviceInstalled} | suportado: ${diag.ptBrOnDeviceSupported}\n")
+                append("EXTRA_AUDIO_SOURCE pipe: ${diag.pipeSupport}\n")
+                append("Detalhe: ${diag.detail}\n\n")
+            } else {
+                append("Inicie a escuta para coletar diagnóstico ao vivo.\n\n")
+            }
+            append("=== ÚLTIMOS TURNOS (EM MEMÓRIA) ===\n")
+            if (traces.isEmpty()) {
+                append("Nenhum turno registrado ainda.")
+            } else {
+                for (t in traces.reversed().take(10)) {
+                    append("#${t.utteranceId} [${t.engine}] stt=${t.sttMs}ms parse=${t.parseMs}ms exec=${t.execMs}ms total=${t.totalMs}ms\n")
+                    append("  Fala: ${t.rawTranscript}\n")
+                    append("  Intent: ${t.normalizedIntent} | App: ${t.targetApp}\n")
+                    append("  Ação: ${t.actionExecuted} → ${t.observedResult}\n\n")
+                }
+            }
+        }
+        AlertDialog.Builder(host).setTitle("Ensaio / Instrumentação (volátil)")
+            .setMessage(msg)
+            .setNeutralButton("Limpar") { _, _ -> WakeWordService.clearTraces() }
+            .setPositiveButton("Fechar", null)
+            .show()
+    }
+
     private fun voiceLab() {
         val prefs = PhoneDirectory.speechNames(host)
         val box = body()
         val ready = WakeWordService.isServiceRunning &&
             WakeWordService.getEndpointUrl(host) == WakeWordService.ENDPOINT_URL
-        val help = if (ready) "Espere a Clarice ficar em silêncio. Fale um nome sem chamar a Clarice. Aguarde a transcrição. Neste teste, a fala vai só ao transcritor local e não executa comandos."
+        val help = if (ready) "Espere a Clarice ficar em silêncio. Fale um nome sem chamar a Clarice. Neste teste, a fala não dispara ações."
             else "Para testar a voz, feche esta janela e inicie a escuta com o endereço local. Você também pode digitar os dois nomes abaixo."
         box.addView(note(help))
         val preview = note(if (ready) "Aguardando sua voz…" else "Correção manual")
@@ -86,7 +209,7 @@ class ControlPanel(private val host: MainActivity) {
         }
         val heard = field("Como o nome foi ouvido")
         val correct = field("Nome correto, igual ao da conversa")
-        box.addView(note("Só corrige este nome inteiro, isolado ou como destinatário. Não altera o texto da mensagem. A correção fica neste celular."))
+        box.addView(note("Só corrige este nome inteiro, isolado ou como destinatário. Não altera o texto da mensagem."))
         val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         fun refresh() {
             list.removeAllViews()
@@ -114,7 +237,7 @@ class ControlPanel(private val host: MainActivity) {
                 } else if (prefs.contains(key) && prefs.getString(key, "") != value) {
                     tell("Remova a correção anterior antes de trocar o nome.")
                 } else {
-                    prefs.edit().putString(key,value).apply()
+                    prefs.edit().putString(key, value).apply()
                     preview.text = "Salvo. Fale o nome de novo para conferir."
                     heard.text.clear()
                     correct.text.clear()
@@ -130,7 +253,7 @@ class ControlPanel(private val host: MainActivity) {
         val receive: (String, Int) -> Unit = { raw, ms ->
             host.runOnUiThread {
                 if (dialog.isShowing && !host.isFinishing) {
-                    val fixed = SpeechNames.resolve(prefs.all,raw)
+                    val fixed = SpeechNames.resolve(prefs.all, raw)
                     preview.text = when {
                         ms < 0 -> "Fala longa demais. Tente uma frase mais curta."
                         raw.isBlank() -> "Sem transcrição. Confira a conexão local e repita."
@@ -156,109 +279,125 @@ class ControlPanel(private val host: MainActivity) {
         WakeWordService.voiceTest = receive
         dialog.show()
     }
+
     private fun parseExample() {
         val box = body()
         val input = EditText(host).apply {
-            hint="Envie um oi pra Ana"
-            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            hint = "Abre o zap pra mim"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         val result = note("Só interpreta. Nada será digitado em outro app ou enviado.")
         box.addView(input)
         box.addView(Button(host).apply {
-            text="Interpretar"
+            text = "Interpretar"
             setOnClickListener {
-                val order=SpeechNames.apply(PhoneDirectory.speechNames(host).all, VoiceOrder.parse(input.text.toString()), false)
-                result.text = if(order==null) "Não identifiquei um comando local." else buildString {
+                val order = PersonalVocab.applyVocab(
+                    PhoneDirectory.speechNames(host).all,
+                    PhoneDirectory.personalVocab(host).all,
+                    VoiceOrder.parse(input.text.toString()),
+                    false
+                )
+                result.text = if (order == null) "Não identifiquei um comando local." else buildString {
                     append(order.summary())
-                    if(order.app.isNotBlank()) append("\nApp • "+VoiceOrder.appName(order.app))
-                    if(order.who.isNotBlank()) append("\nPara • "+order.who)
-                    if(order.text.isNotBlank()) append("\nConteúdo • "+order.text)
+                    append(" • Op=").append(order.op.name)
+                    if (order.app.isNotBlank()) append("\nApp • ").append(VoiceOrder.appName(order.app))
+                    if (order.who.isNotBlank()) append("\nPara • ").append(order.who)
+                    if (order.text.isNotBlank()) append("\nConteúdo • ").append(order.text)
+                    if (order.next != null) append("\nPróximo passo • ").append(order.next.op.name).append(" (").append(order.next.text).append(")")
+                    if (order.destructive) append("\n⚠️ Proteção: ação destrutiva exige toque manual.")
                 }
             }
         })
         box.addView(result)
         AlertDialog.Builder(host).setTitle("Conferir interpretação").setView(box)
-            .setPositiveButton("Fechar",null).show()
+            .setPositiveButton("Fechar", null).show()
     }
+
     private fun apps() {
         Thread {
-            val rows=PhoneDirectory.installed(host).entries.filter { PhoneDirectory.selectable(it.key,it.value) }
+            val rows = PhoneDirectory.installed(host).entries.filter { PhoneDirectory.selectable(it.key, it.value) }
                 .sortedBy { it.value.lowercase() }
             host.runOnUiThread {
-                if(host.isFinishing || host.isDestroyed) return@runOnUiThread
-                val allowed=PhoneDirectory.selected(host)
-                val checked=BooleanArray(rows.size) { allowed.contains(rows[it].key) }
-                val names=rows.map { it.value }.toTypedArray()
+                if (host.isFinishing || host.isDestroyed) return@runOnUiThread
+                val allowed = PhoneDirectory.selected(host)
+                val checked = BooleanArray(rows.size) { allowed.contains(rows[it].key) }
+                val names = rows.map { it.value }.toTypedArray()
                 AlertDialog.Builder(host).setTitle("Permitir navegação e digitação")
-                    .setMultiChoiceItems(names,checked){_,idx,on->checked[idx]=on}
-                    .setPositiveButton("Salvar"){_,_->
-                        PhoneDirectory.setSelected(host,rows.indices.filter { checked[it] }.map { rows[it].key }.toSet())
+                    .setMultiChoiceItems(names, checked) { _, idx, on -> checked[idx] = on }
+                    .setNeutralButton("Habilitar todos compatíveis") { _, _ ->
+                        val count = PhoneDirectory.enableAllCompatible(host)
+                        tell("$count aplicativos compatíveis habilitados.")
+                    }
+                    .setPositiveButton("Salvar") { _, _ ->
+                        PhoneDirectory.setSelected(host, rows.indices.filter { checked[it] }.map { rows[it].key }.toSet())
                         tell("Seleção salva neste celular.")
-                    }.setNegativeButton("Cancelar",null).show()
+                    }.setNegativeButton("Cancelar", null).show()
             }
         }.start()
     }
+
     private fun favorite(name: String, phone: String) {
-        val box=body()
-        val title=EditText(host).apply { hint="Nome igual ao título da conversa";setText(name) }
-        val number=EditText(host).apply {
-            hint="Número com código do país e DDD"
-            inputType=InputType.TYPE_CLASS_PHONE
+        val box = body()
+        val title = EditText(host).apply { hint = "Nome igual ao título da conversa"; setText(name) }
+        val number = EditText(host).apply {
+            hint = "Número com código do país e DDD"
+            inputType = InputType.TYPE_CLASS_PHONE
             setText(PhoneNumberUtils.formatNumberToE164(phone, "BR") ?: phone)
         }
-        box.addView(note("Confira o nome e o número. O vínculo fica no celular e permite abrir a conversa sem depender da lupa. Salvar de novo substitui o vínculo deste nome."))
+        box.addView(note("Confira o nome e o número. O vínculo fica no celular e permite abrir a conversa sem depender da lupa."))
         box.addView(title)
         box.addView(number)
         AlertDialog.Builder(host).setTitle("Contato do WhatsApp").setView(box)
-            .setPositiveButton("Salvar"){_,_->
-                val ok=PhoneDirectory.saveFavorite(host,title.text.toString(),number.text.toString())
-                tell(if(ok) "Vínculo salvo." else "Confira o nome e o número internacional.")
-            }.setNegativeButton("Cancelar",null).show()
+            .setPositiveButton("Salvar") { _, _ ->
+                val ok = PhoneDirectory.saveFavorite(host, title.text.toString(), number.text.toString())
+                tell(if (ok) "Vínculo salvo." else "Confira o nome e o número internacional.")
+            }.setNegativeButton("Cancelar", null).show()
     }
+
     private fun testScreen() {
-        val service=ClariceWatchService.instance
-        if(!ClariceWatchService.optedIn(host)||service==null){
+        val service = ClariceWatchService.instance
+        if (!ClariceWatchService.optedIn(host) || service == null) {
             tell("Ative o controle local e confira a acessibilidade primeiro.")
             return
         }
-        val dialog=Dialog(host)
-        val visible=AtomicBoolean(true)
-        val content=body()
-        val status=note("Aguarde a Clarice digitar, tocar e rolar. Nada será enviado.")
-        val edit=EditText(host).apply {
-            id=R.id.voice_probe_input
-            hint="Teste de digitação"
-            showSoftInputOnFocus=false
-            isSaveEnabled=false
+        val dialog = Dialog(host)
+        val visible = AtomicBoolean(true)
+        val content = body()
+        val status = note("Aguarde a Clarice digitar, tocar e rolar. Nada será enviado.")
+        val edit = EditText(host).apply {
+            id = R.id.voice_probe_input
+            hint = "Teste de digitação"
+            showSoftInputOnFocus = false
+            isSaveEnabled = false
         }
-        var touched=false
-        val click=Button(host).apply {
-            id=R.id.voice_probe_click
-            text="Aguardando toque"
-            isFocusableInTouchMode=false
-            setOnClickListener { touched=true;text="Toque recebido" }
+        var touched = false
+        val click = Button(host).apply {
+            id = R.id.voice_probe_click
+            text = "Aguardando toque"
+            isFocusableInTouchMode = false
+            setOnClickListener { touched = true; text = "Toque recebido" }
         }
-        val scroll=ScrollView(host).apply {
-            id=R.id.voice_probe_scroll
-            addView(note((1..12).joinToString("\n") { "Linha de teste "+it }))
+        val scroll = ScrollView(host).apply {
+            id = R.id.voice_probe_scroll
+            addView(note((1..12).joinToString("\n") { "Linha de teste " + it }))
         }
-        content.addView(note("Teste do controle local").apply { textSize=20f })
+        content.addView(note("Teste do controle local").apply { textSize = 20f })
         content.addView(status)
         content.addView(edit)
         content.addView(click)
-        content.addView(scroll,ViewGroup.LayoutParams.MATCH_PARENT,dp(104))
-        content.addView(Button(host).apply { text="Fechar";setOnClickListener { dialog.dismiss() } })
+        content.addView(scroll, ViewGroup.LayoutParams.MATCH_PARENT, dp(104))
+        content.addView(Button(host).apply { text = "Fechar"; setOnClickListener { dialog.dismiss() } })
         dialog.setContentView(content)
         dialog.setOnDismissListener { visible.set(false) }
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         dialog.show()
-        dialog.window?.setLayout((host.resources.displayMetrics.widthPixels*.9f).toInt(),ViewGroup.LayoutParams.WRAP_CONTENT)
-        service.testVisibleControls({visible.get()}) { problem ->
-            val typed=edit.text.toString()=="Boa tarde, tudo bem?"
-            val rolled=scroll.scrollY>0
-            fun ok(value:Boolean)=if(value) "OK" else "falhou"
-            status.text="Digitação • "+ok(typed)+"\nToque • "+ok(touched)+"\nRolagem • "+ok(rolled)+
-                if(typed && touched && rolled) "\nTeste local concluído." else "\n"+problem
+        dialog.window?.setLayout((host.resources.displayMetrics.widthPixels * .9f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        service.testVisibleControls({ visible.get() }) { problem ->
+            val typed = edit.text.toString() == "Boa tarde, tudo bem?"
+            val rolled = scroll.scrollY > 0
+            fun ok(value: Boolean) = if (value) "OK" else "falhou"
+            status.text = "Digitação • " + ok(typed) + "\nToque • " + ok(touched) + "\nRolagem • " + ok(rolled) +
+                if (typed && touched && rolled) "\nTeste local concluído." else "\n" + problem
         }
     }
 }

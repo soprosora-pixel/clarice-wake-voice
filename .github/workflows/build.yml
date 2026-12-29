@@ -33,7 +33,7 @@ jobs:
         run: |
           SRC=app/src/main/java/com/clarice/wakevoice
           mkdir -p "$RUNNER_TEMP/controller-check"
-          javac --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/controller-check" "$SRC/VoiceCapture.java" "$SRC/SpeechNames.java" "$SRC/Navigation.java" "$SRC/VoiceOrder.java" "$SRC/WatchFlow.java" checks/WatchTest.java
+          javac --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/controller-check" "$SRC/VoiceCapture.java" "$SRC/SpeechNames.java" "$SRC/PersonalVocab.java" "$SRC/Navigation.java" "$SRC/VoiceOrder.java" "$SRC/WatchFlow.java" checks/WatchTest.java
           java -cp "$RUNNER_TEMP/controller-check" com.clarice.wakevoice.WatchTest
 
       - name: Build Release APK
@@ -50,7 +50,7 @@ jobs:
           OUT_DIR="app/build/outputs/apk/signed"
           mkdir -p "$OUT_DIR"
           IN_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-          OUT_APK="$OUT_DIR/Clarice-Wake-Voice-1.6.apk"
+          OUT_APK="$OUT_DIR/Clarice-Wake-Voice-1.7.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           if [ -z "$CLARICE_KEYSTORE_B64" ]; then
             echo "Erro: secret CLARICE_KEYSTORE_B64 ausente." >&2
@@ -71,7 +71,7 @@ jobs:
       - name: Verificar versão e assinatura de atualização
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/signed/Clarice-Wake-Voice-1.6.apk"
+          APK="app/build/outputs/apk/signed/Clarice-Wake-Voice-1.7.apk"
           TOOLS=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)")
           "$TOOLS/apksigner" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
           EXPECTED=9085ec3a746be0163410081b6df301fc458e39f5c6ec5a18203c0818cb51fa9e
@@ -80,14 +80,14 @@ jobs:
           "$TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/package.txt"
           INFO=$(grep '^package:' "$RUNNER_TEMP/package.txt")
           echo "$INFO"
-          [[ "$INFO" == *"name='com.clarice.wakevoice'"* && "$INFO" == *"versionCode='7'"* && "$INFO" == *"versionName='1.6'"* ]]
+          [[ "$INFO" == *"name='com.clarice.wakevoice'"* && "$INFO" == *"versionCode='8'"* && "$INFO" == *"versionName='1.7'"* ]]
           sha256sum "$APK" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK como artefato
         uses: actions/upload-artifact@v4
         with:
-          name: clarice-wake-voice-1.6
-          path: app/build/outputs/apk/signed/Clarice-Wake-Voice-1.6.apk
+          name: clarice-wake-voice-1.7
+          path: app/build/outputs/apk/signed/Clarice-Wake-Voice-1.7.apk
           if-no-files-found: error
           retention-days: 14
 

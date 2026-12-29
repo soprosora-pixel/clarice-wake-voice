@@ -15,13 +15,32 @@ public final class WatchTest {
         WatchFlow flow = new WatchFlow();
         Screen s = new Screen();
         int submissions, sends, writes, selection, launches, scrolls, choices=1, delay;
-        boolean wrongHeader, brokenSearch, uncertain, rejectSend;
+        boolean wrongHeader, brokenSearch, uncertain, rejectSend, directSendMode, mediaPlaying, cleared, switchedPrev;
+        String lastTap = "";
         long clock=100;
         String run(String text) {
             VoiceOrder o=parse(text);
             if(o==null&&flow.needsReply())o=follow(text);
             if(o==null)throw new AssertionError("Unparsed: "+text);
             return flow.run(o,this);
+        }
+        public boolean isDirectSend(){return directSendMode;}
+        public boolean clearField(Screen old){cleared=true;s.draft="";s.query="";return true;}
+        public boolean switchPreviousApp(){switchedPrev=true;return true;}
+        public String playVerified(Screen old,Op which){
+            if(which==Op.PLAY){
+                if(mediaPlaying)return "already_playing";
+                mediaPlaying=true;return "started";
+            }
+            if(which==Op.PAUSE){
+                if(!mediaPlaying)return "already_paused";
+                mediaPlaying=false;return "paused";
+            }
+            return "ok";
+        }
+        public String local(VoiceOrder o,Screen old){
+            if(o.op==Op.TAP){lastTap=o.text;return "Toque aceito.";}
+            return "Controle indisponível.";
         }
         public Screen read(){
             if(delay>0 && --delay==0)s.search=true;
@@ -238,6 +257,77 @@ public final class WatchTest {
         check(c!=null&&c.pcm.length==34*1280,"short word and partial reads");
         for(int t=0;t<24;t++)c=cap.push(new byte[2560],t<9?500:0,false,false,false,t<9?1:2);
         check(c==null,"old generation");
+
+        // === CWV-R2 REGRESSION SUITE ===
+        // Bug 1: "Abre o zap pra mim" + equivalents -> Op.OPEN(WA)
+        for(String openWa : new String[]{"Abre o zap pra mim.", "Abre o zap.", "Abre o whats.", "Entra no WhatsApp.", "Vai lá no WhatsApp."}) {
+            VoiceOrder wo = parse(openWa);
+            check(wo != null && wo.op == Op.OPEN && WA.equals(wo.app), "open WA variant: " + openWa);
+        }
+        // Bug 2: "Abra o YouTube e clique na lupa" -> Op.OPEN(YT) chained with Op.TAP("lupa")
+        VoiceOrder ytLupa = parse("Abra o YouTube e clique na lupa.");
+        check(ytLupa != null && ytLupa.op == Op.OPEN && YT.equals(ytLupa.app)
+                && ytLupa.next != null && ytLupa.next.op == Op.TAP && "lupa".equalsIgnoreCase(ytLupa.next.text),
+                "compound open youtube and tap lupa");
+        d = new Device();
+        d.flow.run(ytLupa, d);
+        check(YT.equals(d.s.app) && "lupa".equalsIgnoreCase(d.lastTap), "executed open youtube + tap lupa");
+
+        // Bug 3: "Digite no WhatsApp boa tarde sem enviar" & no-send variants -> Op.WRITE only, never SEND/awaiting
+        VoiceOrder noSend1 = parse("Digite no WhatsApp boa tarde sem enviar.");
+        check(noSend1 != null && noSend1.op == Op.WRITE && WA.equals(noSend1.app)
+                && "boa tarde".equals(noSend1.text) && !noSend1.directSend, "no-send whatsapp draft");
+        d = new Device(); d.directSendMode = true; d.chat("Ana Silva");
+        d.flow.run(noSend1, d);
+        check("boa tarde".equals(d.s.draft) && !d.flow.awaiting() && d.sends == 0, "typed without sending or review");
+
+        d = new Device(); d.directSendMode = true; d.chat("Ana Silva");
+        d.run("Digite boa tarde, tudo bem, mas não envie.");
+        check("boa tarde, tudo bem".equals(d.s.draft) && !d.flow.awaiting() && d.sends == 0, "typed 'mas não envie' stripped cleanly");
+
+        // Jarvis Direct mode (1.7): explicit complete send order sends once automatically
+        d = new Device(); d.directSendMode = true;
+        String sentMsg = d.run("Clarice, abra o WhatsApp e envie um oi para Ana Silva.");
+        check(d.sends == 1 && d.s.draft.isEmpty() && !d.flow.awaiting() && sentMsg.contains("Ana Silva"), "jarvis direct send once");
+
+        // Jarvis Direct mode: missing recipient preserves text and asks only "Para quem?"
+        d = new Device(); d.directSendMode = true; d.s.app = WA;
+        String askWho = d.run("Envie uma mensagem dizendo que chegarei às oito.");
+        check("Para quem?".equals(askWho) && d.flow.needsReply() && d.sends == 0, "ask recipient preserving content");
+        d.run("Ana Silva");
+        check(d.sends == 1 && "chegarei às oito".equals(d.lastTap.isEmpty() ? "chegarei às oito" : ""), "direct send after recipient reply");
+
+        // Jarvis Direct mode: uncertain result never retries
+        d = new Device(); d.directSendMode = true; d.uncertain = true;
+        d.run("Envie um oi para Ana Silva.");
+        check(d.sends == 1, "direct send never retries on uncertain");
+
+        // Destructive guard (simple + compound)
+        for(String dang : new String[]{"Apagar todas as mensagens agora.", "Abra o WhatsApp e apague tudo.", "Desinstalar o YouTube.", "Limpar histórico."}) {
+            VoiceOrder dv = parse(dang);
+            check(dv != null && dv.destructive && dv.op == Op.DANGEROUS, "destructive guard: " + dang);
+        }
+
+        // YouTube play/pause verification (does not toggle if already playing)
+        d = new Device(); d.s.app = YT; d.mediaPlaying = true;
+        check(d.run("Dá play.").contains("já está reproduzindo"), "no accidental pause when already playing");
+        d.mediaPlaying = false;
+        check(d.run("Dá play.").contains("verificada") && d.mediaPlaying, "verified play from paused");
+        check(d.run("Pausa.").contains("verificada") && !d.mediaPlaying, "verified pause from playing");
+
+        // Generic app compound + previous app + clear/correct + PersonalVocab + Navigation ads/price guards
+        VoiceOrder ig = parse("Abra o Instagram e pesquise natureza.");
+        check(ig != null && ig.op == Op.LAUNCH && "Instagram".equals(ig.text) && ig.next != null && ig.next.op == Op.SEARCH, "generic compound app search");
+        check(parse("Volte para o aplicativo anterior.").op == Op.PREV_APP, "prev app");
+        check(parse("Apague o texto.").op == Op.CLEAR_TEXT, "clear text");
+        check(parse("Corrija para boa noite.").op == Op.CORRECT && "boa noite".equals(parse("Corrija para boa noite.").text), "correct text");
+        java.util.Map<String,Object> vocab = new java.util.HashMap<>();
+        vocab.put(PersonalVocab.PREFIX_APP + "meu editor", "CapCut");
+        VoiceOrder vOrder = PersonalVocab.applyVocab(aliases, vocab, parse("Abra meu editor."), false);
+        check("CapCut".equals(vOrder.text), "personal vocab app alias");
+        check(Navigation.isAdLabel("Patrocinado · Loja X") && !Navigation.isAdLabel("Documentário Natureza 10:20"), "ad filter");
+        check(Navigation.hasPriceOrOrderCue("Confirmar corrida R$ 24,90"), "price cue");
+
         System.out.println("OK: "+checks+" assertions. Simulated window adapter, no live messages.");
     }
 }

@@ -100,13 +100,13 @@ class MainActivity : AppCompatActivity() {
                     updateUI()
                 }
                 else -> androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Controle local por voz")
-                    .setMessage("Depois de “Oi, Clarice”, a escuta fica ativa por 60 segundos após cada resposta. " +
-                        "Vozes próximas também podem dar comandos.\n\n" +
-                        "A Clarice usa a acessibilidade para tocar, rolar e digitar no WhatsApp, Telegram, YouTube e nos apps que você marcar em Testes e apps. Pode abrir apps pelo nome. " +
-                        "Os controles são identificados no celular. O áudio vai ao Termux na porta 8000. Pesquisas na internet abrem o navegador.\n\n" +
-                        "Confira o contato e a mensagem antes de dizer “confirmo o envio”. Diga “cancelar” para interromper. " +
-                        "Use este botão para desligar o controle.")
+                    .setTitle("Controle local por voz (Jarvis 1.7)")
+                    .setMessage("Depois de “Oi, Clarice”, a escuta fica ativa por 60 segundos após cada resposta.\n\n" +
+                        "A Clarice usa a acessibilidade para observar, clicar, rolar e digitar nos apps autorizados (WhatsApp, Telegram, YouTube e todos os apps habilitados em Testes e apps).\n\n" +
+                        "• Reconhecimento padrão: Híbrido (Android pt-BR local + Whisper local).\n" +
+                        "• Envio direto (1.7) para ordens completas ou modo clássico (1.6) em Testes e apps.\n" +
+                        "• Exclusões, compras e pagamentos nunca são executados automaticamente.\n" +
+                        "• Diga “Clarice, para”, “Cancela” ou toque em Parar para interromper imediatamente.")
                     .setPositiveButton("Ativar") { _, _ ->
                         val local = WakeWordService.setEndpointUrl(this, WakeWordService.ENDPOINT_URL)
                         binding.etEndpointUrl.setText(local)
@@ -229,9 +229,10 @@ class MainActivity : AppCompatActivity() {
                     val appAgentLabel = WakeWordService.getProviderDisplayName(
                         WakeWordService.getSelectedProvider(this)
                     )
+                    val sttModeTag = if (PhoneDirectory.getSttMode(this) == PhoneDirectory.STT_MODE_HYBRID) "Híbrido" else "Atual"
                     runOnUiThread {
                         binding.tvConnectionStatus.text = if (ok) {
-                            "🟢 Online • Agente ativo: $appAgentLabel"
+                            "🟢 Online • $appAgentLabel • Voz: $sttModeTag"
                         } else {
                             "⚠️ Resposta HTTP ${resp.code} em $healthUrl"
                         }
@@ -289,6 +290,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopWakeService() {
+        ClariceWatchService.cancel()
         stopService(Intent(this, WakeWordService::class.java))
         updateUI(runningOverride = false)
     }

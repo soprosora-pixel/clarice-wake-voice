@@ -15,6 +15,9 @@ import static com.clarice.wakevoice.VoiceOrder.*;
 
 /** Local-only preferences. Launchable activities come from Android's launcher query. */
 public final class PhoneDirectory {
+    public static final String STT_MODE_HYBRID = "hybrid";
+    public static final String STT_MODE_LEGACY = "legacy";
+
     public static Map<String,String> installed(Context c) {
         Map<String,String> result=new TreeMap<>();
         PackageManager pm=c.getPackageManager();
@@ -28,6 +31,7 @@ public final class PhoneDirectory {
         return result;
     }
     public static SharedPreferences speechNames(Context c){return c.getSharedPreferences("speech_names",Context.MODE_PRIVATE);}
+    public static SharedPreferences personalVocab(Context c){return c.getSharedPreferences("clarice_personal_vocab_v1",Context.MODE_PRIVATE);}
     static SharedPreferences prefs(Context c){
         return c.getSharedPreferences("voice_apps_15",Context.MODE_PRIVATE);
     }
@@ -42,8 +46,32 @@ public final class PhoneDirectory {
         prefs(c).edit().putStringSet("approved",new HashSet<>(ids)).apply();
         ClariceWatchService.cancel();
     }
+    public static int enableAllCompatible(Context c){
+        Map<String,String> apps=installed(c);
+        Set<String> all=new HashSet<>();
+        for(Map.Entry<String,String> e:apps.entrySet()){
+            if(selectable(e.getKey(),e.getValue())) all.add(e.getKey());
+        }
+        setSelected(c,all);
+        return all.size();
+    }
     static boolean permitted(Context c,String pkg){
         return builtIn(pkg)||(selected(c).contains(pkg)&&!Navigation.restrictedApp(pkg,""));
+    }
+    public static boolean isDirectSendEnabled(Context c){
+        return prefs(c).getBoolean("jarvis_direct_send", true);
+    }
+    public static void setDirectSendEnabled(Context c, boolean enabled){
+        prefs(c).edit().putBoolean("jarvis_direct_send", enabled).apply();
+        ClariceWatchService.cancel();
+    }
+    public static String getSttMode(Context c){
+        String m = prefs(c).getString("stt_engine_mode", STT_MODE_HYBRID);
+        return STT_MODE_LEGACY.equals(m) ? STT_MODE_LEGACY : STT_MODE_HYBRID;
+    }
+    public static void setSttMode(Context c, String mode){
+        String norm = STT_MODE_LEGACY.equals(mode) ? STT_MODE_LEGACY : STT_MODE_HYBRID;
+        prefs(c).edit().putString("stt_engine_mode", norm).apply();
     }
     public static boolean saveFavorite(Context c,String name,String number){
         String id=contactKey(name);
