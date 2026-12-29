@@ -137,9 +137,19 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnWatchAccess"
             style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="wrap_content"
-            android:text="Ativar Watch (Tela)"/>
+            android:paddingHorizontal="6dp"
+            android:text="Ativar controle local"/>
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTools"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="10dp"
+            android:text="Testes e apps"/>
     </LinearLayout>
 
     <LinearLayout

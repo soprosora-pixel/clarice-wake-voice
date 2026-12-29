@@ -1,0 +1,5 @@
+<resources>
+    <item type="id" name="conversation_contact_name"/>
+    <item type="id" name="entry"/>
+    <item type="id" name="send"/>
+</resources>

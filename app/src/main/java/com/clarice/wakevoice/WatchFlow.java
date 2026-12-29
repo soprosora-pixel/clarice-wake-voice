@@ -7,7 +7,9 @@ public final class WatchFlow {
     public static final class Screen {
         public String app = "", title = "", draft = "", query = "", shape = "";
         public int window, results;
-        public boolean search, magnifier, composer, send, scroll;
+        public boolean search, magnifier, composer, send, scroll, other, focused;
+        public int buttons;
+        public String unavailable="";
     }
     public interface Ui {
         Screen read();
@@ -23,19 +25,38 @@ public final class WatchFlow {
         boolean scroll(Screen s, boolean up);
         boolean back(Screen s);
         boolean play(Screen s, Op which);
+        default boolean openFavorite(String name){return false;}
+        default boolean searchVideo(Screen s,String query){return false;}
+        default String local(VoiceOrder o,Screen s){return "Controle indisponível.";}
+        default void progress(String status){}
     }
     private static final class Review {
-        final String title, draft;
+        final String title, draft, app;
         final int window;
         final long until;
-        Review(Screen s, long t){title=s.title; draft=s.draft; window=s.window; until=t+30000;}
+        Review(Screen s, long t){app=s.app;title=s.title; draft=s.draft; window=s.window; until=t+30000;}
         boolean matches(Screen s,long t) {
-            return t<until && s.window==window && WA.equals(s.app) && s.composer && s.send
+            return t<until && s.window==window && app.equals(s.app) && chat(s.app) && s.composer && s.send
                 && !title.isEmpty() && title.equals(s.title) && !draft.trim().isEmpty() && draft.equals(s.draft);
         }
     }
     private final java.util.concurrent.atomic.AtomicReference<Review> pending = new java.util.concurrent.atomic.AtomicReference<>();
-    public void clear(){pending.set(null);}
+    private static final class Follow {
+        final String pkg,title,text;
+        final long until;
+        final int window;
+        Follow(Screen s,String draft,long now){
+            pkg=s.app;title=s.title;window=s.window;text=draft;until=now+30000;
+        }
+        boolean matches(Screen s,long now) {
+            return now<until&&pkg.equals(s.app)&&window==s.window&&title.equals(s.title)
+                &&(text.isEmpty()?s.composer&&s.draft.isEmpty():!s.composer);
+        }
+    }
+    private volatile Follow follow;
+    public boolean needsReply(){return follow!=null;}
+    public boolean expecting(){return needsReply()||awaiting();}
+    public void clear(){pending.set(null);follow=null;}
     public boolean awaiting(){return pending.get()!=null;}
     private interface Condition { boolean met(Screen s); }
     private Screen await(Ui ui, int ms, Condition test) {
@@ -47,10 +68,10 @@ public final class WatchFlow {
         }while(ui.now()<end);
         return null;
     }
-    private static String nameOf(Screen s){return WA.equals(s.app)?"WhatsApp":"YouTube";}
-    private static boolean allowed(String s){return WA.equals(s)||YT.equals(s);}
+    private static String nameOf(Screen s){return appName(s.app);}
+    private static boolean allowed(String s){return chat(s)||YT.equals(s);}
     private static String describe(Screen s) {
-        if(!allowed(s.app))return "Não vejo uma janela disponível do YouTube ou WhatsApp.";
+        if(!s.unavailable.isEmpty())return s.unavailable;
         String part = s.composer?"a conversa com campo de mensagem":s.search?"o campo de pesquisa":
             s.results>0?s.results+" opções de vídeo na tela":s.magnifier?"o botão de pesquisa":
             s.scroll?"uma lista que pode rolar":"a janela, sem controles reconhecíveis";
@@ -65,27 +86,35 @@ public final class WatchFlow {
     private String search(Ui ui, Screen current, String query, boolean runSearch, String contact) {
         if(query.trim().isEmpty())return "O que devo pesquisar?";
         String pkg=current.app;
-        if(!current.search && WA.equals(pkg) && current.composer){
+        if(!current.search && chat(pkg) && current.composer){
             if(!current.draft.trim().isEmpty())return "Existe um rascunho nesta conversa. Abra a lista de contatos primeiro.";
-            if(!ui.back(current))return "Abra a lista de conversas do WhatsApp.";
-            current=await(ui,2400,s->WA.equals(s.app)&&!s.composer&&(s.magnifier||s.search));
+            if(!ui.back(current))return "Abra a lista de conversas do aplicativo.";
+            current=await(ui,2400,s->pkg.equals(s.app)&&!s.composer&&(s.magnifier||s.search));
             if(current==null)return "Não encontrei a lista de conversas. Deixei a tela como está.";
         }
         if(!current.search){
+            ui.progress("Procurando o campo de busca");
+            String currentShape=current.shape;
+            if(YT.equals(pkg) && !current.magnifier && runSearch && ui.searchVideo(current,query)){
+                Screen found=await(ui,4500,x->YT.equals(x.app)&&!x.search&&x.results>0&&!x.shape.equals(currentShape));
+                return found!=null?"A busca do YouTube abriu com opções de vídeo.":"Pedi a busca ao YouTube. Confira a tela.";
+            }
             if(!ui.openSearch(current))return "Não localizei a lupa. Abra a busca e repita o pedido.";
             current=await(ui,3000,s->pkg.equals(s.app)&&s.search);
             if(current==null)return "A busca não apareceu. Não digitei em outro campo.";
         }
+        ui.progress("Preenchendo a pesquisa");
         if(!current.query.equals(query) && !ui.type(current,true,query))
             return "Não consegui preencher o campo de pesquisa.";
         Screen edited=await(ui,1800,s->pkg.equals(s.app)&&s.search&&s.query.equals(query));
         if(edited==null)return "O texto da pesquisa não ficou como solicitado.";
         if(!contact.isEmpty()){
-            long end=ui.now()+3300;
+            ui.progress("Conferindo o contato");
+            long end=ui.now()+4100;
             ui.waitMs(400);
             do{
                 Screen list=ui.read();
-                if(!WA.equals(list.app)||!list.search||!query.equals(list.query))break;
+                if(!pkg.equals(list.app)||!list.search||!query.equals(list.query))break;
                 int choice=ui.openContact(list, contact);
                 if(choice>0)return null;
                 if(choice<0)return "Encontrei mais de uma correspondência. Abra a conversa correta e diga o texto.";
@@ -95,55 +124,93 @@ public final class WatchFlow {
         }
         if(!runSearch)return "Texto digitado na pesquisa.";
         if(YT.equals(pkg))return submit(ui,edited);
-        return "Preenchi a busca do WhatsApp. Confira a lista.";
+        return "Preenchi a busca. Confira a lista.";
     }
     private String message(Ui ui, Screen s, VoiceOrder o){
-        if(!o.who.isEmpty() && !(s.composer && key(s.title).equals(key(o.who)))){
-            String problem=search(ui,s,o.who,true,o.who);
-            if(problem!=null)return problem;
-            s=await(ui,3000,x->WA.equals(x.app)&&x.composer&&key(x.title).equals(key(o.who)));
+        if(!o.who.isEmpty() && !(s.composer && sameContact(s.title,o.who))){
+            if(s.composer&&!s.draft.trim().isEmpty())
+                return "Existe um rascunho nesta conversa. Mantive o texto anterior.";
+            ui.progress("Procurando a conversa");
+            if(!WA.equals(s.app)||!ui.openFavorite(o.who)){
+                String problem=search(ui,s,o.who,true,o.who);
+                if(problem!=null)return problem;
+            }
+            s=await(ui,5000,x->o.app.equals(x.app)&&x.composer&&sameContact(x.title,o.who));
         }
-        if(s==null||!WA.equals(s.app)||!s.composer||s.title.trim().isEmpty())
+        if(s!=null && chat(s.app) && !s.composer && !s.search && o.who.isEmpty() && !o.text.isEmpty()){
+            follow=new Follow(s,o.text,ui.now());
+            return "Para quem? Diga só o nome como aparece na lista.";
+        }
+        if(s==null||!chat(s.app)||!s.composer||s.title.trim().isEmpty())
             return "Não confirmei a conversa. Abra o contato desejado no WhatsApp.";
-        if(!o.who.isEmpty()&&!key(s.title).equals(key(o.who)))return "O nome da conversa é diferente. Parei.";
-        if(o.op==Op.CONTACT)return "Conversa aberta. Diga digite, seguido do texto.";
+        if(!o.who.isEmpty()&&!sameContact(s.title,o.who))return "O nome da conversa é diferente. Parei.";
+        if(o.op==Op.CONTACT&&s.draft.isEmpty()){
+            follow=new Follow(s,"",ui.now());
+            return "Conversa aberta. Qual é a mensagem?";
+        }
+        if(o.op==Op.CONTACT)return "Conversa aberta. Mantive o rascunho anterior.";
         String draft=o.text.isEmpty()?s.draft:o.text;
-        if(draft.trim().isEmpty())return "Qual mensagem? Diga digite, seguido do texto.";
+        if(draft.trim().isEmpty()){follow=new Follow(s,"",ui.now());return "Qual é a mensagem?";}
         if(!s.draft.equals(draft)){
             if(!s.draft.trim().isEmpty())return "Já existe um rascunho. Mantive o texto anterior.";
+            ui.progress("Conversa conferida • digitando o rascunho");
             if(!ui.type(s,false,draft))return "Não consegui preencher a mensagem.";
         }
         String title=s.title;
         int w=s.window;
-        Screen ready=await(ui,2200,x->WA.equals(x.app)&&x.window==w&&x.composer&&title.equals(x.title)
+        String pkg=s.app;
+        Screen ready=await(ui,2200,x->pkg.equals(x.app)&&x.window==w&&x.composer&&title.equals(x.title)
             && draft.equals(x.draft)&&(o.op!=Op.SEND||x.send));
-        if(ready==null)return "Confira o texto e a conversa na tela. Não enviei.";
+        if(ready==null)return "Não confirmei o rascunho e o botão de envio. Confira a tela. Não enviei.";
         if(o.op==Op.WRITE)return "Rascunho pronto. Para pedir o envio, diga enviar.";
         pending.set(new Review(ready,ui.now()));
         return "Confira o destinatário e o texto na tela. Confirme o envio ou diga cancelar.";
     }
     public String run(VoiceOrder order, Ui ui) {
+        Follow last=follow;
+        follow=null;
         Review review=pending.getAndSet(null);
         if(order.op==Op.CANCEL)return "Cancelei. Nenhum novo envio.";
         if(order.op==Op.HELP)return "Diga mande uma mensagem para, depois o nome, dizendo, e o texto.";
         Screen s=ui.read();
+        if(order.op==Op.FOLLOW){
+            if(last==null||!last.matches(s,ui.now())||order.text.trim().isEmpty()||order.text.length()>1200)
+                return "A tela mudou ou o tempo acabou. Peça a mensagem novamente.";
+            if(last.text.isEmpty())return message(ui,s,draft(last.pkg,last.title,order.text));
+            String name=order.text.replaceFirst("(?iu)^(?:pra|para|pro)\\s+(?:(?:o|a)\\s+)?","").replaceFirst("[.?!]+$","").trim();
+            if(name.isEmpty()||name.length()>90||name.matches(".*[?:;].*"))return "Repita o pedido com o nome do contato.";
+            return message(ui,s,draft(last.pkg,name,last.text));
+        }
+        if((order.op==Op.CONTACT||order.op==Op.SEND)&&order.app.isEmpty()){
+            return run(forApp(order,chat(s.app)?s.app:WA),ui);
+        }
         if(order.op==Op.CONFIRM){
             if(review==null||!review.matches(s,ui.now()))return "Sem envio válido para confirmar. Confira a conversa e peça enviar novamente.";
             if(!ui.sendChecked(s))return "Não confirmei o botão Enviar. Não vou repetir.";
-            Screen after=await(ui,2200,x->WA.equals(x.app)&&x.composer&&x.window==review.window
+            Screen after=await(ui,2200,x->review.app.equals(x.app)&&x.composer&&x.window==review.window
                 &&x.title.equals(review.title)&&x.draft.isEmpty());
             return after==null?"Toquei em enviar. Confira o resultado, não vou repetir."
-                              :"Toquei em enviar e o campo ficou vazio. Confira a entrega no WhatsApp.";
+                              :"Toquei em enviar e o campo ficou vazio. Confira a entrega no aplicativo.";
         }
-        if(order.op==Op.READ)return describe(s);
+        if(order.op==Op.LAUNCH||order.op==Op.HOME||order.op==Op.INTERNET)return ui.local(order,s);
+        if(order.op==Op.TAP||order.op==Op.LIST){
+            if(!s.other&&!allowed(s.app))return unavailable(s);
+            return ui.local(order,s);
+        }
+        if(order.op==Op.READ){
+            if(s.other)return ui.local(order,s);
+            if(!allowed(s.app))return unavailable(s);
+            return describe(s);
+        }
         if(!order.app.isEmpty()&&!order.app.equals(s.app)){
-            if(order.op!=Op.OPEN && order.op!=Op.SEARCH && !(WA.equals(order.app)&&!order.who.isEmpty()))
+            if(order.op!=Op.OPEN && order.op!=Op.SEARCH && !(YT.equals(order.app)&&order.op==Op.WRITE) && !(chat(order.app)&&(!order.who.isEmpty()||!order.text.isEmpty())))
                 return "Abra o aplicativo desejado primeiro.";
             if(!ui.launch(order.app))return "Não consegui abrir esse aplicativo.";
-            s=await(ui,4800,x->order.app.equals(x.app) && (x.composer||x.search||x.magnifier||x.scroll||x.results>0));
+            s=await(ui,5800,x->order.app.equals(x.app) && (order.op==Op.OPEN||x.composer||x.search||x.magnifier||x.scroll||x.results>0||x.buttons>0));
             if(s==null)return "Não consegui confirmar a janela do aplicativo. Verifique a tela.";
         }
-        if(!allowed(s.app))return "Abra o YouTube ou WhatsApp e repita o comando.";
+        if(!allowed(s.app)&&!s.other)return unavailable(s);
+        if(s.other&&(order.op==Op.SEARCH||order.op==Op.WRITE||order.op==Op.SUBMIT))return ui.local(order,s);
         switch(order.op) {
             case OPEN:return nameOf(s)+" aberto.";
             case SEARCH:return search(ui,s,order.text,true,"");
@@ -166,6 +233,9 @@ public final class WatchFlow {
                 return ui.play(s,order.op)?"Acionei o controle do vídeo.":"Não localizei o controle do vídeo.";
             default:return "Não executei essa ação.";
         }
+    }
+    private static String unavailable(Screen s){
+        return s.unavailable.isEmpty()?"Sem acesso à janela. Abra o aplicativo por voz ou verifique o controle local.":s.unavailable;
     }
     private String changed(Ui ui,Screen initial,String ok){
         return await(ui,2100,s->s.app.equals(initial.app)&&!s.shape.isEmpty()&&!s.shape.equals(initial.shape))!=null

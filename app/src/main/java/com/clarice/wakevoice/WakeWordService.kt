@@ -918,7 +918,8 @@ class WakeWordService : Service() {
             !active() -> answer("Ative o controle local no Clarice Wake Voice.")
             watch == null -> answer("A acessibilidade está desconectada. Abra o Clarice Wake Voice para reconectar.")
             else -> {
-                updateNotificationText("Controle local • executando seu pedido")
+                logLine("Controle local • " + order.summary())
+                updateNotificationText(order.summary())
                 watch.submit(order, { active() }, { result -> if (active()) answer(result) })
             }
         }
@@ -934,26 +935,33 @@ class WakeWordService : Service() {
         val (wakeKind, inlineCommand) = extractWakeAndCommand(text)
         val local = ClariceWatchService.optedIn(this) && audioUrl == ENDPOINT_URL
         val awake = wakeKind != WakeKind.NONE || isWatchAuthorized()
-        val order = if (awake && inlineCommand.isNotBlank()) VoiceOrder.parse(inlineCommand) else null
+        val parsed = if (awake && inlineCommand.isNotBlank()) VoiceOrder.parse(inlineCommand) else null
+        val replyDue = local && awake && ClariceWatchService.needsReply()
+        val order = if (replyDue && parsed == null && inlineCommand.isNotBlank())
+            VoiceOrder.follow(inlineCommand) else parsed
         if (local && awake && (order?.op == VoiceOrder.Op.CANCEL ||
-                (ClariceWatchService.reviewing() && VoiceOrder.key(inlineCommand).trimEnd('.', '!', '?') == "nao"))) {
+                ((replyDue || ClariceWatchService.reviewing()) && VoiceOrder.key(inlineCommand).trimEnd('.', '!', '?') == "nao"))) {
             stopPlayback(silent = true)
             logLine("Controle local • ação cancelada")
             updateNotificationText("Controle local • cancelado")
             return
         }
         if (STOP_SPEAKING_REGEX.containsMatchIn(text) && !(local && order != null && order.op in
-                listOf(VoiceOrder.Op.WRITE, VoiceOrder.Op.SEND, VoiceOrder.Op.SEARCH))) {
+                listOf(VoiceOrder.Op.WRITE, VoiceOrder.Op.SEND, VoiceOrder.Op.SEARCH, VoiceOrder.Op.FOLLOW))) {
             stopPlayback(silent = false, notifyServer = !localAtCapture)
             logLine("🔇 Fala interrompida")
             return
         }
         // An echo or a fragment captured while speaking can stop, never authorize a touch.
-        if (localAtCapture || (duringPlayback && local && (order != null || ClariceWatchService.reviewing()))) return
+        if (localAtCapture || (duringPlayback && local && (order != null || ClariceWatchService.reviewing()))) {
+            if (order != null) logLine("Controle local • fala sobreposta ignorada. Repita após a resposta.")
+            return
+        }
         if (awake && order != null && (local || (audioUrl == ENDPOINT_URL &&
             order.op in listOf(VoiceOrder.Op.READ, VoiceOrder.Op.SEND, VoiceOrder.Op.CONFIRM,
-                VoiceOrder.Op.CONTACT, VoiceOrder.Op.WRITE)))) {
+                VoiceOrder.Op.CONTACT, VoiceOrder.Op.WRITE, VoiceOrder.Op.TAP, VoiceOrder.Op.LIST, VoiceOrder.Op.HELP)))) {
             if (!duringPlayback && !isSpeaking) runLocalOrder(order, gen)
+            else if (local) logLine("Controle local • aguarde o fim da fala e repita o comando")
             return
         }
         if (local && !awake) {
@@ -961,7 +969,7 @@ class WakeWordService : Service() {
             return
         }
         if (local && awake && !duringPlayback) {
-            val pending = ClariceWatchService.reviewing()
+            val pending = ClariceWatchService.reviewing() || ClariceWatchService.needsReply()
             ClariceWatchService.cancel()
             if (pending) {
                 logLine("Controle local • confirmação cancelada")

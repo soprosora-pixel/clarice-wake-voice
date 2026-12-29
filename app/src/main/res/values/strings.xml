@@ -3,5 +3,5 @@
     <string name="status_stopped">🔴 Parado</string>
     <string name="btn_start">Iniciar Escuta</string>
     <string name="btn_stop">Parar Escuta</string>
-    <string name="watch_service_description">Permite à Clarice observar e operar aplicativos visíveis na tela apenas durante sessão de voz autorizada (sem ler senhas ou códigos).</string>
+    <string name="watch_service_description">Identifica controles na tela para navegar e digitar por voz nos apps autorizados. O teste de toque só atua na janela de teste.</string>
 </resources>

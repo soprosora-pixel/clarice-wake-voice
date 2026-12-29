@@ -1,0 +1,112 @@
+package com.clarice.wakevoice;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.*;
+import androidx.test.platform.app.InstrumentationRegistry;
+import com.clarice.wakevoice.ClariceWatchService.Page;
+import static com.clarice.wakevoice.VoiceOrder.*;
+import static org.junit.Assert.*;
+import org.junit.Test;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Real Android views in our activity only. No third party application, account or external send. */
+public final class AndroidWindowTest {
+    final Instrumentation inst=InstrumentationRegistry.getInstrumentation();
+    final AtomicInteger taps=new AtomicInteger();
+    MainActivity activity;
+    UiAutomation ui;
+    EditText field;
+    ScrollView list;
+    int dp(int units){return Math.round(units*activity.getResources().getDisplayMetrics().density);}
+    void fixture(){
+        LinearLayout box=new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView title=new TextView(activity);
+        title.setText("Ana Silva");title.setId(R.id.conversation_contact_name);
+        box.addView(title,-1,dp(52));
+        list=new ScrollView(activity);
+        TextView rows=new TextView(activity);
+        StringBuilder s=new StringBuilder();
+        for(int i=0;i<40;i++)s.append("Exemplo ").append(i).append('\n');
+        rows.setText(s.toString());list.addView(rows);box.addView(list,-1,dp(170));
+        LinearLayout row=new LinearLayout(activity);
+        field=new EditText(activity);field.setHint("Mensagem");field.setShowSoftInputOnFocus(false);field.setId(R.id.entry);
+        row.addView(field,new LinearLayout.LayoutParams(0,dp(65),1));
+        Button send=new Button(activity);send.setId(R.id.send);send.setContentDescription("Enviar");
+        send.setText("Enviar");send.setOnClickListener(v->{taps.incrementAndGet();field.setText("");});
+        row.addView(send,-2,dp(64));box.addView(row);
+        activity.setContentView(box);
+    }
+    Page screen(){
+        AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+        assertNotNull(root);
+        assertEquals(activity.getPackageName(),String.valueOf(root.getPackageName()));
+        root.refresh();
+        Page p=new Page(dp(112));p.screen.app=WA;p.screen.window=root.getWindowId();
+        return ClariceWatchService.scan(p,root);
+    }
+    class Adapter implements WatchFlow.Ui {
+        public WatchFlow.Screen read(){return screen().screen;}
+        public long now(){return SystemClock.elapsedRealtime();}
+        public void waitMs(long ms){SystemClock.sleep(ms);}
+        public boolean launch(String a){throw new AssertionError("Unexpected launch");}
+        public boolean openSearch(WatchFlow.Screen s){return false;}
+        public boolean type(WatchFlow.Screen s,boolean search,String text){
+            assertFalse(search);
+            Page p=screen();
+            assertTrue(p.screen.draft.isEmpty());
+            Bundle args=new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);
+            return p.composer.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);
+        }
+        public boolean submitSearch(WatchFlow.Screen s){return false;}
+        public int openContact(WatchFlow.Screen s,String query){return 0;}
+        public boolean sendChecked(WatchFlow.Screen s){
+            Page p=screen();
+            assertEquals("Ana Silva",p.screen.title);assertEquals("oi",p.screen.draft);
+            return p.send.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }
+        public boolean openResult(WatchFlow.Screen s,int i){return false;}
+        public boolean scroll(WatchFlow.Screen s,boolean up){return screen().scrolling.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);}
+        public boolean back(WatchFlow.Screen s){return false;}
+        public boolean play(WatchFlow.Screen s,Op op){return false;}
+    }
+    @Test public void testVisibleAndroidControls(){
+        ui=inst.getUiAutomation();
+        AccessibilityServiceInfo info=ui.getServiceInfo();
+        info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        ui.setServiceInfo(info);
+        activity=(MainActivity)inst.startActivitySync(new Intent(inst.getTargetContext(),MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            inst.runOnMainSync(this::fixture);
+            inst.waitForIdleSync();
+            SystemClock.sleep(850);
+            WatchFlow f=new WatchFlow();
+            Adapter adapter=new Adapter();
+            assertEquals("Ana Silva",screen().screen.title);
+            assertTrue(screen().screen.composer);
+            assertTrue(screen().screen.send);
+            String first=f.run(parse("Abrir WhatsApp envie um oi pra Ana Silva"),adapter);
+            assertTrue(first,f.awaiting());
+            assertEquals(0,taps.get());
+            inst.runOnMainSync(()->assertEquals("oi",field.getText().toString()));
+            f.run(parse("Confirmo o envio"),adapter);
+            f.run(parse("Confirmo o envio"),adapter);
+            inst.waitForIdleSync();
+            assertEquals(1,taps.get());
+            assertTrue(adapter.scroll(screen().screen,false));
+            SystemClock.sleep(800);
+            inst.runOnMainSync(()->assertTrue(list.getScrollY()>0));
+            inst.runOnMainSync(()->field.setInputType(0x81));
+            SystemClock.sleep(500);
+            assertFalse(screen().screen.composer);
+        }finally{inst.runOnMainSync(activity::finish);}
+    }
+}

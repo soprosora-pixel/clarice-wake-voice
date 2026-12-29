@@ -88,6 +88,8 @@ class MainActivity : AppCompatActivity() {
             WakeWordService.setAudioBoostEnabled(this, isChecked)
         }
 
+        val panel = ControlPanel(this)
+        binding.btnTools.setOnClickListener { panel.show() }
         binding.btnSaveTest.setOnClickListener { saveAndTestEndpoint() }
         binding.btnWatchAccess.setOnClickListener {
             when {
@@ -101,8 +103,8 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Controle local por voz")
                     .setMessage("Depois de “Oi, Clarice”, a escuta fica ativa por 60 segundos após cada resposta. " +
                         "Vozes próximas também podem dar comandos.\n\n" +
-                        "A Clarice usa a acessibilidade para localizar, tocar, rolar e preencher controles no YouTube e WhatsApp. " +
-                        "A tela fica no celular. O áudio vai ao serviço local do Termux na porta 8000.\n\n" +
+                        "A Clarice usa a acessibilidade para tocar, rolar e digitar no WhatsApp, Telegram, YouTube e nos apps que você marcar em Testes e apps. Pode abrir apps pelo nome. " +
+                        "Os controles são identificados no celular. O áudio vai ao Termux na porta 8000. Pesquisas na internet abrem o navegador.\n\n" +
                         "Confira o contato e a mensagem antes de dizer “confirmo o envio”. Diga “cancelar” para interromper. " +
                         "Use este botão para desligar o controle.")
                     .setPositiveButton("Ativar") { _, _ ->
@@ -121,6 +123,11 @@ class MainActivity : AppCompatActivity() {
             true
         }
         binding.btnStart.setOnClickListener {
+            if (ClariceWatchService.isAccessibilityEnabled(this) && !ClariceWatchService.optedIn(this) &&
+                ClariceWatchService.instance != null && !getPreferences(MODE_PRIVATE).getBoolean("explained15",false)) {
+                getPreferences(MODE_PRIVATE).edit().putBoolean("explained15",true).apply()
+                binding.btnWatchAccess.performClick()
+            }
             saveEndpointQuietly()
             requestPermissionsAndStart()
         }
@@ -310,9 +317,9 @@ class MainActivity : AppCompatActivity() {
         val watchOn = ClariceWatchService.isAccessibilityEnabled(this)
         binding.btnWatchAccess.text = when {
             !watchOn -> "Permitir acessibilidade"
-            ClariceWatchService.instance == null -> "Reconectar acessibilidade"
+            ClariceWatchService.instance == null -> "Reconectar serviço"
             !ClariceWatchService.optedIn(this) -> "Ativar controle local"
-            else -> "Controle local ligado • Desativar"
+            else -> "Desativar controle"
         }
         binding.btnStart.isEnabled = !running
         binding.btnStop.isEnabled = running
