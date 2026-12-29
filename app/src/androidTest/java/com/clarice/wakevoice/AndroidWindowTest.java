@@ -77,6 +77,37 @@ public final class AndroidWindowTest {
         public boolean back(WatchFlow.Screen s){return false;}
         public boolean play(WatchFlow.Screen s,Op op){return false;}
     }
+    @Test public void privateReportExport() throws Exception {
+        String secret="private-sample-invalid.example";
+        String masked=MatrixSnapshot.codes(secret,"BRAIN:"+secret,secret,"Falha "+secret);
+        assertEquals("outro CHAT outro RESPOSTA_CHAT",masked);
+        assertEquals("Android WRITE YouTube TEXTO_RECUSADO", MatrixSnapshot.codes("android_ondevice",
+               "WRITE", YT,"O campo de pesquisa não aceitou o texto."));
+        android.content.Context ctx=inst.getTargetContext();
+        MatrixSnapshot.INSTANCE.mark(MatrixSnapshot.Event.EMPTY_STT);
+        String report=MatrixSnapshot.render(ctx);
+        assertTrue(report.contains("EMPTY_STT"));
+        assertFalse(report.contains("http://"));
+        assertFalse(report.contains(secret));
+        java.io.File dir=new java.io.File(ctx.getCacheDir(),"matrix-reports");
+        assertTrue(dir.isDirectory()||dir.mkdirs());
+        java.io.File txt=java.io.File.createTempFile("test-report-",".txt",dir);
+        try{
+            byte[] bytes=report.getBytes("UTF-8");
+            try(java.io.FileOutputStream out=new java.io.FileOutputStream(txt)){out.write(bytes);}
+            android.net.Uri uri=androidx.core.content.FileProvider.getUriForFile(ctx,ctx.getPackageName()+".matrix.files",txt);
+            assertEquals("content",uri.getScheme());
+            try(java.io.InputStream in=ctx.getContentResolver().openInputStream(uri)){
+                assertNotNull(in);
+                for(byte value:bytes)assertEquals(value&255,in.read());
+                assertEquals(-1,in.read());
+            }
+            try{
+                androidx.core.content.FileProvider.getUriForFile(ctx,ctx.getPackageName()+".matrix.files",new java.io.File(ctx.getCacheDir(),"outside.txt"));
+                fail("Other cache files must stay private");
+            }catch(IllegalArgumentException ok){}
+        }finally{txt.delete();MatrixSnapshot.INSTANCE.clear();}
+    }
     @Test public void testVisibleAndroidControls(){
         ui=inst.getUiAutomation();
         AccessibilityServiceInfo info=ui.getServiceInfo();

@@ -41,6 +41,8 @@ class ControlPanel(private val host: MainActivity) {
         favorite(name, phone)
     }
 
+    private val report = MatrixReport(host)
+
     fun show() {
         val sttLabel = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) "Híbrido (Android + Whisper)" else "Atual (Gateway)"
         val sendLabel = if (PhoneDirectory.isDirectSendEnabled(host)) "Direto (Jarvis 1.8)" else "Confirmação (1.6)"
@@ -55,6 +57,7 @@ class ControlPanel(private val host: MainActivity) {
             "Apagar contatos vinculados",
             "Testar voz e nomes",
             "Ensaio / Instrumentação",
+            "Enviar relatório para a MATRIX",
             "Como comandar"
         )
         AlertDialog.Builder(host).setTitle("Testes e apps • 1.8")
@@ -74,6 +77,7 @@ class ControlPanel(private val host: MainActivity) {
                     .setNegativeButton("Cancelar", null).show()
                 8 -> voiceLab()
                 9 -> instrumentationDialog()
+                10 -> report.preview()
                 else -> AlertDialog.Builder(host).setTitle("Comandos de voz (Jarvis 1.8)")
                     .setMessage("Diga “Oi Clarice”. Quando aparecer o indicador verde FALE, diga a próxima ordem. Diga “Clarice, para” para cancelar.\n\n" +
                        "• Abrir apps: “Abre o zap pra mim”, “Abra o YouTube e clique na lupa”, “Volte para o aplicativo anterior”.\n\n" +
@@ -184,7 +188,8 @@ class ControlPanel(private val host: MainActivity) {
         }
         AlertDialog.Builder(host).setTitle("Ensaio / Instrumentação (volátil)")
             .setMessage(msg)
-            .setNeutralButton("Limpar") { _, _ -> WakeWordService.clearTraces() }
+            .setNeutralButton("Limpar") { _, _ -> WakeWordService.clearTraces(); MatrixSnapshot.clear() }
+            .setNegativeButton("MATRIX") { _, _ -> report.preview() }
             .setPositiveButton("Fechar", null)
             .show()
     }
@@ -395,6 +400,9 @@ class ControlPanel(private val host: MainActivity) {
         service.testVisibleControls({ visible.get() }) { problem ->
             val typed = edit.text.toString() == "Boa tarde, tudo bem?"
             val rolled = scroll.scrollY > 0
+            MatrixSnapshot.mark(if (typed) MatrixSnapshot.Event.TEST_TYPE_OK else MatrixSnapshot.Event.TEST_TYPE_FAILED)
+            MatrixSnapshot.mark(if (touched) MatrixSnapshot.Event.TEST_TOUCH_OK else MatrixSnapshot.Event.TEST_TOUCH_FAILED)
+            MatrixSnapshot.mark(if (rolled) MatrixSnapshot.Event.TEST_SCROLL_OK else MatrixSnapshot.Event.TEST_SCROLL_FAILED)
             fun ok(value: Boolean) = if (value) "OK" else "falhou"
             status.text = "Digitação • " + ok(typed) + "\nToque • " + ok(touched) + "\nRolagem • " + ok(rolled) +
                 if (typed && touched && rolled) "\nTeste local concluído." else "\n" + problem

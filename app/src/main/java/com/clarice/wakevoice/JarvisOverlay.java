@@ -36,7 +36,8 @@ final class JarvisOverlay {
         private Rect targetRect = null;
 
         OverlayView(Context c) {
-            super(c);\n            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            super(c);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             pillBg.setColor(Color.argb(218, 16, 24, 38));
             pillBg.setStyle(Paint.Style.FILL);
             pillBorder.setColor(Color.argb(230, 56, 189, 248));

@@ -226,6 +226,7 @@ class MainActivity : AppCompatActivity() {
                     val body = resp.body?.string().orEmpty()
                     val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
                     val ok = resp.isSuccessful && json.optBoolean("ok", false)
+                    MatrixSnapshot.mark(if (ok) MatrixSnapshot.Event.HEALTH_OK else MatrixSnapshot.Event.HEALTH_HTTP)
                     val appAgentLabel = WakeWordService.getProviderDisplayName(
                         WakeWordService.getSelectedProvider(this)
                     )
@@ -240,6 +241,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    MatrixSnapshot.mark(MatrixSnapshot.Event.HEALTH_OFFLINE)
                     binding.tvConnectionStatus.text = "❌ Sem conexão em $healthUrl (${e.message ?: "offline"})"
                 }
             }

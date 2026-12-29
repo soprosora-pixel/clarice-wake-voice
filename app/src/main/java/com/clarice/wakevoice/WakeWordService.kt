@@ -279,6 +279,7 @@ class WakeWordService : Service() {
     private fun signal(state: String, force: Boolean = false) {
         val owner = ClariceWatchService.instance
         if (!force && state == cue && owner === lastCueOwner) return
+        if (micSilencedByOs && state == "Preparando microfone") MatrixSnapshot.mark(MatrixSnapshot.Event.MIC_BLOCKED)
         cue = state
         lastCueOwner = owner
         ClariceWatchService.showVoiceState(if (isWatchAuthorized()) state else "")
@@ -378,6 +379,7 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        MatrixSnapshot.mark(MatrixSnapshot.Event.START)
         createNotificationChannel()
         ensureWakeLockHeld()
         uploadExecutor = VoiceCapture.turnLane()
@@ -719,6 +721,7 @@ class WakeWordService : Service() {
                 capture.reset()
                 consecutiveErrors += 1
                 if (consecutiveErrors >= 15) {
+                    MatrixSnapshot.mark(MatrixSnapshot.Event.MIC_RECOVERY)
                     consecutiveErrors = 0
                     if (!attemptAudioRecordRecovery()) {
                         recoveryFailures += 1
@@ -951,12 +954,14 @@ class WakeWordService : Service() {
             call.execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    MatrixSnapshot.mark(MatrixSnapshot.Event.AUDIO_HTTP)
                     broadcastStatus("Erro HTTP ${response.code} em $audioUrl", running = isServiceRunning)
                     return null
                 }
                 JSONObject(rawBody).optString("text", "").trim()
             }
         } catch (_: Exception) {
+            if (activeSttCall?.isCanceled() != true) MatrixSnapshot.mark(MatrixSnapshot.Event.AUDIO_UNAVAILABLE)
             if (activeSttCall?.isCanceled() != true) broadcastStatus("Falha no reconhecimento por áudio", running = isServiceRunning)
             null
         } finally { activeSttCall = null }
@@ -1030,6 +1035,7 @@ class WakeWordService : Service() {
         val uttId = utteranceSeq.incrementAndGet()
         val tTurn0 = submitted
         val sttRes = transcribeHybridDetailedSync(audioUrl, pcmBytes)
+        if (sttRes.text.isBlank() && gen == activeGeneration.get()) MatrixSnapshot.mark(MatrixSnapshot.Event.EMPTY_STT)
         processRecognizedText(
             audioUrl = audioUrl,
             text = sttRes.text.trim(),
@@ -1074,6 +1080,7 @@ class WakeWordService : Service() {
                 micPausedForNative = false
             }
             val res = outcome
+            if (gen == activeGeneration.get() && res?.text.isNullOrBlank()) MatrixSnapshot.mark(MatrixSnapshot.Event.NATIVE_NO_RESULT)
             if (res != null && res.text.isNotBlank() && gen == activeGeneration.get() && voiceTest == null) {
                 val chosen = pickBestAlternative(res.alternatives)
                 processRecognizedText(
@@ -1153,6 +1160,7 @@ class WakeWordService : Service() {
         // Supersede stale chat, but do not treat audio over TTS as permission to touch.
         if (awake && !duringPlayback && (!streamFinishedForActiveGen || isSpeaking) &&
             !NOISE_ONLY_REGEX.matches(text)) {
+            MatrixSnapshot.mark(MatrixSnapshot.Event.SUPERSEDED)
             stopPlayback(silent = true, notifyServer = false)
             gen = activeGeneration.get()
         }
@@ -1580,6 +1588,7 @@ class WakeWordService : Service() {
                     logLine("✨ Clarice (cache local): $WAKE_GREETING_TEXT")
                     playCachedWakeGreetingAsync(gen)
                 } else {
+                    MatrixSnapshot.mark(MatrixSnapshot.Event.CHAT_UNAVAILABLE)
                     val errMsg = "Sem conexão com o servidor da Clarice."
                     logLine("⚠️ $errMsg")
                     speakReplyAsync(errMsg, audioBase64 = "", gen = gen, openWindowAfter = isSessionActive)
