@@ -73,6 +73,15 @@ public final class ClariceWatchService extends AccessibilityService {
             return PhoneDirectory.permitted(this,pkg)?pkg:"";
         }catch(RuntimeException ignored){return "";}
     }
+    // Process-local comparison only. No UI contents or window ids go into reports.
+    static String windowToken(){
+        ClariceWatchService l=instance;
+        if(l==null||!optedIn(l)||!l.unlocked())return "";
+        try{
+            AccessibilityNodeInfo r=l.getRootInActiveWindow();
+            return r==null?"":str(r.getPackageName())+"#"+r.getWindowId();
+        }catch(RuntimeException ignored){return "";}
+    }
     public static String activePackage(){
         ClariceWatchService l=instance;
         return l==null?"":l.foreground();
@@ -86,7 +95,7 @@ public final class ClariceWatchService extends AccessibilityService {
     private static boolean usesCurrentApp(VoiceOrder o){
         switch(o.op){
             case OPEN: case LAUNCH: case HOME: case PREV_APP: case INTERNET:
-            case READ: case CANCEL: case DANGEROUS: return false;
+            case READ: case CHECK_APP: case CANCEL: case DANGEROUS: return false;
             default: return o.app.isEmpty();
         }
     }
@@ -561,13 +570,18 @@ public final class ClariceWatchService extends AccessibilityService {
         @Override public boolean switchPreviousApp() {
             guard();
             String prev = previousPkg;
-            if (prev == null || prev.isEmpty() || prev.equals(currentPkg) || Navigation.restrictedApp(prev, "")) {
+            if (prev == null || !PhoneDirectory.permitted(ClariceWatchService.this,prev) || prev.isEmpty() || prev.equals(currentPkg) || Navigation.restrictedApp(prev, "")) {
                 return false;
             }
             Intent i = getPackageManager().getLaunchIntentForPackage(prev);
             if (i == null) return false;
             startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            return true;
+            long limit=now()+3000;
+            do{
+                if(prev.equals(foreground()))return true;
+                waitMs(100);
+            }while(now()<limit);
+            return false;
         }
         @Override public boolean openSearch(Screen s){
             Page initial=check(s);
@@ -778,6 +792,40 @@ public final class ClariceWatchService extends AccessibilityService {
             Intent i=new Intent(Intent.ACTION_SEARCH).setPackage(YT).putExtra(android.app.SearchManager.QUERY,s.query)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try{startActivity(i);return true;}catch(android.content.ActivityNotFoundException e){return false;}
+        }
+        @Override public boolean focusComposer(Screen s){
+            Page p=check(s);
+            AccessibilityNodeInfo n=p.composer;
+            if(!chat(s.app)||s.search||!usable(n)||n.getWindowId()!=s.window||!n.isEditable())return false;
+            if(!n.isFocused()){
+                guard();
+                if(!n.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            }
+            long until=now()+950;
+            do{
+                AccessibilityNodeInfo editor=check(s).composer;
+                if(usable(editor)&&editor.isFocused())return true;
+                waitMs(80);
+            }while(now()<until);
+            return false;
+        }
+        @Override public int visibleContact(Screen s,String name){
+            if(!chat(s.app)||s.search||s.composer||name.isEmpty())return 0;
+            Page p=check(s);
+            if(p.screen.search||p.screen.composer)return 0;
+            // Only labelled contact rows. A message preview is never a recipient.
+            AccessibilityNodeInfo match=null;
+            for(AccessibilityNodeInfo n:p.names){
+                if(!sameContact(str(n.getText()),name))continue;
+                if(match!=null)return -1;
+                match=n;
+            }
+            if(match==null||!match.refresh()||!usable(match)||!sameContact(str(match.getText()),name))return 0;
+            AccessibilityNodeInfo row=clickable(match);
+            if(row==null||row.getWindowId()!=s.window)return 0;
+            guard();
+            return clickSmart(row,"Abrindo conversa")?1:0;
         }
         @Override public int openContact(Screen s,String name){
             if(!chat(s.app)||!s.search||!key(name).equals(key(s.query)))return 0;

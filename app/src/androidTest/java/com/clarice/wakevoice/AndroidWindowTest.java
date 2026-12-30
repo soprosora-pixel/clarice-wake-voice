@@ -57,6 +57,12 @@ public final class AndroidWindowTest {
         public void waitMs(long ms){SystemClock.sleep(ms);}
         public boolean launch(String a){throw new AssertionError("Unexpected launch");}
         public boolean openSearch(WatchFlow.Screen s){return false;}
+        public boolean focusComposer(WatchFlow.Screen s){
+            AccessibilityNodeInfo editor=screen().composer;
+            if(!editor.isFocused())editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            inst.waitForIdleSync();
+            return screen().composer.isFocused();
+        }
         public boolean type(WatchFlow.Screen s,boolean search,String text){
             assertFalse(search);
             Page p=screen();
@@ -124,6 +130,10 @@ public final class AndroidWindowTest {
             assertEquals("Ana Silva",screen().screen.title);
             assertTrue(screen().screen.composer);
             assertTrue(screen().screen.send);
+            assertTrue(f.run(parse("Toque no campo de mensagem"),adapter).startsWith("Campo selecionado"));
+            assertTrue(f.needsReply());
+            assertEquals(0,taps.get());
+            f.clear();
             String first=f.run(parse("Abrir WhatsApp envie um oi pra Ana Silva"),adapter);
             assertTrue(first,f.awaiting());
             assertEquals(0,taps.get());

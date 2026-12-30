@@ -70,6 +70,14 @@ public final class WatchTest {
             submissions++;s.search=false;s.results=3;s.searchResults=true;
             return true;
         }
+        boolean focusOk=true, changedFocus, visibleRow;
+        public boolean focusComposer(Screen old){
+            if(changedFocus)chat("Outra conversa");
+            return focusOk;
+        }
+        public int visibleContact(Screen old,String name){
+            return visibleRow ? openContact(old,name) : 0;
+        }
         public int openContact(Screen old,String name){
             if(choices!=1)return choices==0?0:-1;
             chat(wrongHeader?"Different":name);
@@ -369,6 +377,49 @@ public final class WatchTest {
         d=new Device();d.run("Abra o YouTube e clique na lupa");d.clock+=16000;
         check(!d.flow.needsQuery(d.clock),"query prompt expires");
         d.flow.run(follow("Texto"),d);check(d.writes==0,"no stale dictation");
+        // Natural requests, delayed callbacks and verified visible fields.
+        String ask="Eu preciso que você envio uma mensagem para Lia Nunes no WhatsApp. ";
+        VoiceOrder repeated=parse(ask+"Abre o WhatsApp e envio uma mensagem para Lia Nunes.");
+        check(repeated!=null && repeated.op==Op.CONTACT && repeated.who.equals("Lia Nunes")
+                && WA.equals(repeated.app)&&!repeated.directSend,"same repeated recipient");
+        check(parse(ask+"Abre o WhatsApp e envia uma mensagem para outra pessoa.").op==Op.HELP,"conflicting recipients");
+        check(parse("Eu preciso que você envie uma mensagem para Lia no WhatsApp.").who.equals("Lia"),"polite request");
+        check(parse("Manda aí uma mensagem pra Lia Alves").who.equals("Lia Alves"),"informal recipient");
+        check(parse("Manda uma mensagem para qualquer pessoa aqui").op==Op.HELP,"no arbitrary recipient");
+        check(parse("Manda uma mensagem para Ana dizendo qualquer pessoa pode entrar").op==Op.SEND,"message content is data");
+        check(parse("Você está vendo a tela do meu celular?").op==Op.READ,"read device");
+        check(parse("Você tá vendo a tela?").op==Op.READ,"informal status");
+        check(parse("Volta pro WhatsApp, por favor!").app.equals(WA),"return to named app");
+        check(parse("Por que trocou para o YouTube agora?").op==Op.CHECK_APP,"question not launch");
+        check(parse("Por que abriu o Termux agora?").op==Op.CHECK_APP,"question about terminal");
+        check(parse("Você sabe quem foi Machado de Assis?")==null,"conversation preserved");
+        check(launchReceipt("[Clarice Agente] ABERTO APP: com.whatsapp")&&launchReceipt("Abrindo com WhatsApp."),"unverified server receipt");
+        check(!launchReceipt("Eu posso te ensinar a usar o WhatsApp."),"normal answer");
+        check(Navigation.magnifier("", "Pergunte à IA ou pesquise"),"chat search label");
+        d=new Device();d.chat("Lia");
+        check(d.run("Por que você abriu o Termux?").contains("WhatsApp")&&d.launches==0&&d.writes==0,"status stays local");
+        check(d.run("Toque nessa barra de mensagens embaixo.").startsWith("Campo selecionado")&&d.flow.needsReply(),"composer focused");
+        d.directSendMode=true;d.run("boa noite");
+        check(d.writes==1&&d.sends==0&&d.flow.awaiting(),"focus prompts review");
+        d=new Device();d.chat("Lia");d.changedFocus=true;
+        check(d.run("Toque no campo de mensagem").startsWith("A tela mudou")&&!d.flow.needsReply(),"focus target changed");
+        d=new Device();d.chat("Lia");d.focusOk=false;
+        check(d.run("Toque no campo de mensagem").startsWith("Não")&&!d.flow.needsReply(),"focus rejected");
+        d=new Device();d.chat("Lia");d.directSendMode=true;
+        d.run("Mande uma mensagem, diga oi para esta pessoa.");
+        check(d.s.draft.equals("oi")&&d.sends==0&&d.flow.awaiting(),"current conversation, no implicit send");
+        d=new Device();d.s.app=YT;d.run("Mande uma mensagem, diga oi para esta pessoa.");
+        check(d.launches==0&&d.writes==0&&d.sends==0,"no inferred app");
+        d=new Device();d.s.app=WA;d.visibleRow=true;d.s.scroll=true;d.brokenSearch=true;
+        d.run("Manda uma mensagem pra Lia Alves");
+        check(d.s.title.equals("Lia Alves")&&d.flow.needsReply()&&d.writes==0,"visible name without search");
+        d=new Device();d.s.app=WA;d.visibleRow=true;d.choices=2;
+        check(d.run("Manda uma mensagem pra Lia Alves").startsWith("Qual dos dois")&&d.writes==0,"ambiguous visible row");
+        d=new Device();d.s.app=WA;d.visibleRow=true;d.wrongHeader=true;
+        d.run("Manda uma mensagem pra Lia Alves dizendo bom dia");
+        check(d.writes==0&&d.sends==0,"wrong visible chat header");
+        check(parse("Envio uma mensagem para Lia dizendo obrigado")==null,"statement is not authority");
+        check(parse("Você abriu o WhatsApp?").op==Op.CHECK_APP,"question about foreground");
         VoiceCapture fast=new VoiceCapture(true);
         for(int i=0;i<21;i++){
             c=fast.push(new byte[2560],i<12?600:1,false,false,false,1);

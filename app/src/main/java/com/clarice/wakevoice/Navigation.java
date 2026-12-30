@@ -71,6 +71,7 @@ final class Navigation {
         if(d.matches("(?:botao |icone (?:de |da )?)?(?:pesquisar|pesquisa|busca|buscar|search|lupa)(?: no youtube| youtube| on youtube)?(?: botao)?"))return true;
         return rid.matches("youtube_search_button|search_action|search_button_view|search_button_container|menuitem_search|search|search_button|search_icon|action_search|search_bar|search_box|search_text|search_container|search_bar_container|search_bar_inner_layout|search_bar_text|menu_search|toolbar_search|search_hint|search_view|search_src_text")
             ||key(desc).matches("(pesquisar|pesquisa|buscar|search|procurar)( no youtube| no whatsapp| no telegram| no instagram| aqui| on youtube| youtube| in whatsapp)?")
+            ||d.matches("(?:pergunte|perguntar) (?:a |ao )?(?:ia |meta ai )?(?:ou |e )?(?:pesquise|pesquisar|busque|buscar)")
             ||key(desc).matches("(pergunte|perguntar).*meta ai.*(pesquis|busc).*");
     }
     static boolean isAdLabel(String raw){

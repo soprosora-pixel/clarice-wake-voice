@@ -100,11 +100,11 @@ class MainActivity : AppCompatActivity() {
                     updateUI()
                 }
                 else -> androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Controle local por voz (Jarvis 1.8)")
+                    .setTitle("Controle local por voz (Jarvis 1.9)")
                     .setMessage("Depois de “Oi, Clarice”, a escuta fica ativa por 60 segundos após cada resposta.\n\n" +
                         "A Clarice usa a acessibilidade para observar, clicar, rolar e digitar nos apps autorizados (WhatsApp, Telegram, YouTube e todos os apps habilitados em Testes e apps).\n\n" +
                         "• Reconhecimento padrão: Híbrido (Android pt-BR local + Whisper local).\n" +
-                        "• Envio direto (1.8) para ordens completas ou modo clássico (1.6) em Testes e apps.\n" +
+                        "• Envio direto (1.9) para ordens completas ou modo clássico (1.6) em Testes e apps.\n" +
                         "• Exclusões, compras e pagamentos nunca são executados automaticamente.\n" +
                         "• Diga “Clarice, para”, “Cancela” ou toque em Parar para interromper imediatamente.")
                     .setPositiveButton("Ativar") { _, _ ->

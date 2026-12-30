@@ -122,6 +122,7 @@ class WakeWordService : Service() {
             val parseMs: Long,
             val execMs: Long,
             val totalMs: Long,
+            val finishedAt: Long = System.currentTimeMillis(),
         )
 
         private val traceBuffer = ArrayDeque<TurnTrace>()
@@ -272,7 +273,6 @@ class WakeWordService : Service() {
     @Volatile private var runningStt = false
     @Volatile private var activeSttCall: Call? = null
     @Volatile private var cue = ""
-    @Volatile private var nativeReady = false
     @Volatile private var lastCueOwner: ClariceWatchService? = null
 
     // The UI and non-interactive overlay reflect the same capture state.
@@ -300,7 +300,6 @@ class WakeWordService : Service() {
         val state = when {
             !isServiceRunning || !isRecording || voiceTest != null -> ""
             isSpeaking -> "Falando"
-            micPausedForNative && !nativeReady -> "Preparando microfone"
             runningStt -> "Entendendo"
             ClariceWatchService.runningAction() -> "Executando"
             collecting -> "Ouvindo"
@@ -315,8 +314,6 @@ class WakeWordService : Service() {
     private var tts: TextToSpeech? = null
     private var speechBridge: AndroidSpeechBridge? = null
     private val utteranceSeq = AtomicLong(0L)
-    @Volatile
-    private var micPausedForNative = false
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
@@ -348,7 +345,6 @@ class WakeWordService : Service() {
     private var lastWakeLockRenewMs = 0L
 
     private val activeGeneration = AtomicLong(0L)
-    private val activeServerTurnId = AtomicLong(0L)
     private val queuedSentences = ArrayDeque<QueuedSpeechChunk>()
     @Volatile
     private var streamFinishedForActiveGen = true
@@ -440,9 +436,10 @@ class WakeWordService : Service() {
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     private fun onPlaybackFinished(utteranceId: String?) {
         val currentTag = "clarice_${speechSeq.get()}"
-        if (utteranceId == null || utteranceId == currentTag) {
+        if (utteranceId == currentTag && isSpeaking) {
             val nextChunk: QueuedSpeechChunk? = synchronized(playerLock) {
                 val curGen = activeGeneration.get()
                 while (queuedSentences.isNotEmpty() && queuedSentences.first().gen != curGen) {
@@ -477,11 +474,7 @@ class WakeWordService : Service() {
                 commandWindowUntilMs = 0L
                 activeWatchDeadlineMs = 0L
             }
-            if (isSessionActive && System.currentTimeMillis() < commandWindowUntilMs) {
-                if (streamFinishedForActiveGen && !runningStt && speechBridge?.pipeSupport == AndroidSpeechBridge.PipeSupport.UNSUPPORTED) {
-                    runExclusiveMicHandoffTurn(getEndpointUrl(this), activeGeneration.get())
-                }
-            } else {
+            if (!isSessionActive || System.currentTimeMillis() >= commandWindowUntilMs) {
                 isSessionActive = false
                 activeWatchDeadlineMs = 0L
             }
@@ -670,12 +663,12 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun attemptAudioRecordRecovery(handoff: Boolean = false): Boolean {
+    private fun attemptAudioRecordRecovery(): Boolean {
         releaseAudioRecorderOnly()
         for (attempt in 1..4) {
             if (!isRecording || Thread.currentThread().isInterrupted) return false
             try {
-                if (!handoff || attempt > 1) Thread.sleep(attempt * 500L)
+                Thread.sleep(attempt * 500L)
             } catch (_: InterruptedException) {
                 return false
             }
@@ -709,13 +702,7 @@ class WakeWordService : Service() {
 
         while (isRecording && !Thread.currentThread().isInterrupted) {
             ensureWakeLockHeld()
-            if (micPausedForNative) {
-                capture.reset()
-                try { Thread.sleep(60L) } catch (_: InterruptedException) { break }
-                continue
-            }
             val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
-            if (micPausedForNative) continue
             if (read <= 0) {
                 signal("Recuperando microfone")
                 capture.reset()
@@ -865,15 +852,17 @@ class WakeWordService : Service() {
         if (executor.isShutdown || pcm.isEmpty()) return
         val url = getEndpointUrl(this)
         val submitted = SystemClock.elapsedRealtime()
+        val window = if (isWatchAuthorized()) ClariceWatchService.windowToken() else ""
         executor.execute {
             if (gen != activeGeneration.get() || voiceTest != null || !isRecording) return@execute
             if (SystemClock.elapsedRealtime() - submitted > 3000L) {
+                MatrixSnapshot.mark(MatrixSnapshot.Event.STALE)
                 logLine("Áudio vencido. Não executei.")
                 return@execute
             }
             runningStt = true
             try {
-                processUtterance(url, pcm, overlap, gen, wasLocal, submitted)
+                processUtterance(url, pcm, overlap, gen, wasLocal, submitted, window)
             } finally { runningStt = false }
         }
     }
@@ -1003,7 +992,7 @@ class WakeWordService : Service() {
             // A completed local command never goes back through /command.
             logLine("Controle local • " + message)
             val brief = when {
-                order.op == VoiceOrder.Op.OPEN && order.next == null && message.endsWith(" aberto.") -> "O que deseja fazer?"
+                order.op == VoiceOrder.Op.OPEN && order.next == null && message.endsWith(" aberto.") -> ""
                 message in setOf("Pesquisa aberta.", "Texto digitado na pesquisa.", "Vejo os resultados no YouTube.",
                     "Reprodução verificada.", "Reprodução iniciada e verificada.", "Reprodução pausada e verificada.",
                     "A lista mudou de posição.", "Acionei voltar.", "Texto digitado no campo selecionado.") -> ""
@@ -1011,7 +1000,6 @@ class WakeWordService : Service() {
             }
             if (brief.isEmpty()) {
                 signal("Concluído", true)
-                runExclusiveMicHandoffTurn(getEndpointUrl(this), gen)
             } else {
                 localSpeech = ttsReady && tts != null
                 speakLocalTtsAsync(brief, gen, openWindowAfter = true)
@@ -1029,7 +1017,7 @@ class WakeWordService : Service() {
     }
 
     private fun processUtterance(audioUrl: String, pcmBytes: ByteArray, duringPlayback: Boolean,
-                                 gen: Long, localAtCapture: Boolean = false, submitted: Long) {
+                                 gen: Long, localAtCapture: Boolean, submitted: Long, window: String) {
         if (audioUrl != getEndpointUrl(this)) return
         if (ClariceWatchService.optedIn(this) && audioUrl != ENDPOINT_URL) return
         val uttId = utteranceSeq.incrementAndGet()
@@ -1046,58 +1034,11 @@ class WakeWordService : Service() {
             duringPlayback = duringPlayback,
             capturedGen = gen,
             localAtCapture = localAtCapture,
+            capturedWindow = window,
         )
     }
 
-    private fun runExclusiveMicHandoffTurn(audioUrl: String, gen: Long) {
-        val bridge = speechBridge ?: return
-        if (PhoneDirectory.getSttMode(this) != PhoneDirectory.STT_MODE_HYBRID) return
-        if (bridge.pipeSupport != AndroidSpeechBridge.PipeSupport.UNSUPPORTED) return
-        if (!bridge.isAnyRecognitionAvailable() || !isRecording || isSpeaking || voiceTest != null ||
-            micPausedForNative || !isWatchAuthorized() || audioUrl != ENDPOINT_URL) return
-        uploadExecutor?.execute {
-            if (gen != activeGeneration.get() || !isRecording || isSpeaking || voiceTest != null) return@execute
-            val uttId = utteranceSeq.incrementAndGet()
-            val tTurn0 = SystemClock.elapsedRealtime()
-            nativeReady = false
-            micPausedForNative = true
-            signal("Preparando microfone", true)
-            releaseAudioRecorderOnly()
-            var outcome: AndroidSpeechBridge.RecognitionOutcome? = null
-            try {
-                outcome = bridge.recognizeExclusiveMicTurn(onPartial = { p ->
-                    if (voiceTest == null && gen == activeGeneration.get()) signal("Ouvindo")
-                }, onReady = {
-                    if (gen == activeGeneration.get() && isRecording && voiceTest == null && micPausedForNative) {
-                        nativeReady = true
-                        signal("FALE", true)
-                    }
-                })
-            } finally {
-                nativeReady = false
-                signal("Entendendo")
-                if (isRecording) attemptAudioRecordRecovery(handoff = true)
-                micPausedForNative = false
-            }
-            val res = outcome
-            if (gen == activeGeneration.get() && res?.text.isNullOrBlank()) MatrixSnapshot.mark(MatrixSnapshot.Event.NATIVE_NO_RESULT)
-            if (res != null && res.text.isNotBlank() && gen == activeGeneration.get() && voiceTest == null) {
-                val chosen = pickBestAlternative(res.alternatives)
-                processRecognizedText(
-                    audioUrl = audioUrl,
-                    text = chosen.trim(),
-                    sttEngine = res.engine,
-                    sttMs = res.latencyMs,
-                    tTurn0 = tTurn0,
-                    uttId = uttId,
-                    duringPlayback = false,
-                    capturedGen = gen,
-                    localAtCapture = false,
-                )
-            }
-        }
-    }
-
+    // Keep one continuous recorder. No exclusive Android microphone session between replies.
     private fun processRecognizedText(
         audioUrl: String,
         text: String,
@@ -1108,6 +1049,7 @@ class WakeWordService : Service() {
         duringPlayback: Boolean,
         capturedGen: Long,
         localAtCapture: Boolean,
+        capturedWindow: String,
     ) {
         var gen = capturedGen
         if (voiceTest != null || text.isBlank() || gen != activeGeneration.get() || audioUrl != getEndpointUrl(this)) return
@@ -1153,6 +1095,7 @@ class WakeWordService : Service() {
         }
         // An echo or a fragment captured while speaking can stop, never authorize a touch.
         if (localAtCapture || (duringPlayback && (order != null || replyDue || ClariceWatchService.reviewing()))) {
+            MatrixSnapshot.mark(MatrixSnapshot.Event.OVERLAP)
             if (order != null || replyDue) logLine("Falas sobrepostas. Repita após a resposta.")
             return
         }
@@ -1163,6 +1106,18 @@ class WakeWordService : Service() {
             MatrixSnapshot.mark(MatrixSnapshot.Event.SUPERSEDED)
             stopPlayback(silent = true, notifyServer = false)
             gen = activeGeneration.get()
+        }
+        if (awake && local && order != null && order.op !in listOf(VoiceOrder.Op.READ, VoiceOrder.Op.CHECK_APP)) {
+            val changed = capturedWindow.isNotBlank() && capturedWindow != ClariceWatchService.windowToken()
+            if (changed || sttMs > 6500L) {
+                ClariceWatchService.cancel()
+                MatrixSnapshot.mark(if (changed) MatrixSnapshot.Event.WINDOW_CHANGED else MatrixSnapshot.Event.STALE)
+                val notice = if (changed) "A tela mudou. Repita o comando." else "Comando vencido. Repita, por favor."
+                logLine(notice)
+                localSpeech = ttsReady
+                speakLocalTtsAsync(notice, gen, true)
+                return
+            }
         }
         if (awake && order != null && (local || (audioUrl == ENDPOINT_URL &&
             order.op in listOf(VoiceOrder.Op.READ, VoiceOrder.Op.SEND, VoiceOrder.Op.CONFIRM,
@@ -1284,6 +1239,7 @@ class WakeWordService : Service() {
         return WakeKind.NONE to normalized
     }
 
+    @Synchronized
     private fun playCachedWakeGreetingAsync(gen: Long) {
         if (gen != activeGeneration.get()) return
         try {
@@ -1317,7 +1273,7 @@ class WakeWordService : Service() {
                                 if (activeMediaPlayer === player) activeMediaPlayer = null
                                 try { player.release() } catch (_: Exception) {}
                             }
-                            isSpeaking = false
+                            if (gen != activeGeneration.get()) return@setOnErrorListener true
                             speakLocalTtsAsync(WAKE_GREETING_TEXT, gen = gen, openWindowAfter = true)
                             true
                         }
@@ -1331,6 +1287,7 @@ class WakeWordService : Service() {
         speakLocalTtsAsync(WAKE_GREETING_TEXT, gen = gen, openWindowAfter = true)
     }
 
+    @Synchronized
     private fun enqueueOrPlaySentenceAsync(
         text: String,
         audioBase64: String,
@@ -1341,7 +1298,7 @@ class WakeWordService : Service() {
     ) {
         if (gen != activeGeneration.get()) return
         val shouldPlayNow: Boolean = synchronized(playerLock) {
-            if (isSpeaking || activeMediaPlayer?.isPlaying == true || tts?.isSpeaking == true) {
+            if (isSpeaking) {
                 queuedSentences.addLast(
                     QueuedSpeechChunk(
                         gen = gen,
@@ -1421,12 +1378,14 @@ class WakeWordService : Service() {
             histArray.put(JSONObject().put("role", role).put("text", msg))
         }
         val selectedProvider = getSelectedProvider(this)
-        val screenCtx = if (ClariceWatchService.optedIn(this)) ClariceWatchService.describeCurrentScreenBrief(this) else ""
+        val localControl = ClariceWatchService.optedIn(this)
+        val screenCtx = if (localControl) ClariceWatchService.describeCurrentScreenBrief(this) else ""
         val bodyJson = JSONObject()
             .put("text", commandText)
             .put("provider", selectedProvider)
             .put("history", histArray)
             .put("screen_context", screenCtx)
+            .put("allow_app_launch", !localControl)
             .put("speak", true)
             .toString()
 
@@ -1455,11 +1414,13 @@ class WakeWordService : Service() {
                     legacyCall.execute().use { lresp ->
                         if (gen != activeGeneration.get() || !lresp.isSuccessful) return
                         val json = JSONObject(lresp.body?.string().orEmpty())
-                        val reply = json.optString("reply", "").trim().ifEmpty { "Pronto." }
+                        val candidate = json.optString("reply", "").trim().ifEmpty { "Pronto." }
+                        val blocked = localControl && (json.optString("action") == "open_app" || VoiceOrder.launchReceipt(candidate))
+                        val reply = if (blocked) localStatus() else candidate
                         logLine("✨ Clarice: $reply")
                         speakReplyAsync(
                             text = reply,
-                            audioBase64 = json.optString("audio_base64", ""),
+                            audioBase64 = if (blocked) "" else json.optString("audio_base64", ""),
                             mimeType = json.optString("mime_type", ""),
                             gen = gen,
                             openWindowAfter = json.optBoolean("session_active", true),
@@ -1491,8 +1452,7 @@ class WakeWordService : Service() {
                     val evTurnId = ev.optLong("turn_id", 0L)
                     if (capturedServerTurnId == 0L && evTurnId > 0L) {
                         capturedServerTurnId = evTurnId
-                        activeServerTurnId.set(evTurnId)
-                    } else if (evTurnId > 0L && activeServerTurnId.get() > evTurnId) {
+                    } else if (evTurnId > 0L && capturedServerTurnId != evTurnId) {
                         // Discard chunk belonging to an obsolete server turn_id
                         continue
                     }
@@ -1500,6 +1460,7 @@ class WakeWordService : Service() {
                     when (ev.optString("type", "")) {
                         "tts_sentence" -> {
                             val sentText = ev.optString("text", "").trim()
+                            if (localControl && (VoiceOrder.launchReceipt(sentText) || ev.optString("action") == "open_app")) continue
                             val b64 = ev.optString("audio_base64", "")
                             val mime = ev.optString("mime_type", "audio/mpeg")
                             if (sentText.isNotBlank() || b64.isNotBlank()) {
@@ -1531,7 +1492,9 @@ class WakeWordService : Service() {
                             isSessionActive = sessionActiveFromServer
                             if (!sessionActiveFromServer) commandWindowUntilMs = 0L
 
-                            val reply = ev.optString("reply", "").trim().ifEmpty { "Pronto." }
+                            val candidate = ev.optString("reply", "").trim().ifEmpty { "Pronto." }
+                            val blocked = localControl && (action == "open_app" || VoiceOrder.launchReceipt(candidate))
+                            val reply = if (blocked) localStatus() else candidate
                             val target = ev.optString("target", "")
                             val url = ev.optString("url", "")
                             val launchedByServer = ev.optBoolean("launched_by_server", false)
@@ -1562,13 +1525,13 @@ class WakeWordService : Service() {
                             }
 
                             if (gen != activeGeneration.get()) break
-                            if (action == "open_app" && !launchedByServer) {
+                            if (!localControl && !ClariceWatchService.optedIn(this) && action == "open_app" && !launchedByServer && target.isNotBlank()) {
                                 openInstalledOrWebApp(target, url)
                             }
                             if (!streamedAnyAudio && reply.isNotBlank()) {
                                 enqueueOrPlaySentenceAsync(
                                     text = reply,
-                                    audioBase64 = ev.optString("audio_base64", ""),
+                                    audioBase64 = if (blocked) "" else ev.optString("audio_base64", ""),
                                     mimeType = ev.optString("mime_type", ""),
                                     gen = gen,
                                     serverTurnId = evTurnId,
@@ -1591,10 +1554,17 @@ class WakeWordService : Service() {
                     MatrixSnapshot.mark(MatrixSnapshot.Event.CHAT_UNAVAILABLE)
                     val errMsg = "Sem conexão com o servidor da Clarice."
                     logLine("⚠️ $errMsg")
-                    speakReplyAsync(errMsg, audioBase64 = "", gen = gen, openWindowAfter = isSessionActive)
+                    enqueueOrPlaySentenceAsync(errMsg, "", "", gen, 0L, isSessionActive)
                 }
             }
         }
+    }
+
+    private fun localStatus(): String {
+        MatrixSnapshot.mark(MatrixSnapshot.Event.UNVERIFIED_LAUNCH)
+        val pkg = ClariceWatchService.activePackage()
+        return if (PhoneDirectory.builtIn(pkg)) "Agora vejo ${VoiceOrder.appName(pkg)}. Qual é o próximo passo?"
+            else "Não confirmei a abertura. Diga abra e o nome do aplicativo."
     }
 
     private fun openInstalledOrWebApp(target: String, url: String) {
@@ -1628,6 +1598,7 @@ class WakeWordService : Service() {
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     private fun speakReplyAsync(
         text: String,
         audioBase64: String,
@@ -1684,6 +1655,7 @@ class WakeWordService : Service() {
                     setDataSource(tmpFile.absolutePath)
                     setOnCompletionListener { player ->
                         synchronized(playerLock) {
+                            if (activeMediaPlayer !== player) return@setOnCompletionListener
                             try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
                             activeLoudnessEnhancer = null
                             if (activeMediaPlayer === player) activeMediaPlayer = null
@@ -1695,6 +1667,7 @@ class WakeWordService : Service() {
                     }
                     setOnErrorListener { player, _, _ ->
                         synchronized(playerLock) {
+                            if (activeMediaPlayer !== player) return@setOnErrorListener true
                             try { activeLoudnessEnhancer?.release() } catch (_: Exception) {}
                             activeLoudnessEnhancer = null
                             if (activeMediaPlayer === player) activeMediaPlayer = null
@@ -1702,7 +1675,7 @@ class WakeWordService : Service() {
                             try { tmpFile.delete() } catch (_: Exception) {}
                             if (activeTempAudioFile === tmpFile) activeTempAudioFile = null
                         }
-                        isSpeaking = false
+                        if (gen != activeGeneration.get()) return@setOnErrorListener true
                         speakLocalTtsAsync(fallbackText, gen = gen, openWindowAfter = openWindowAfter)
                         true
                     }
@@ -1727,12 +1700,15 @@ class WakeWordService : Service() {
         }
     }
 
+    @Synchronized
     private fun speakLocalTtsAsync(text: String, gen: Long, openWindowAfter: Boolean) {
         if (gen != activeGeneration.get()) return
         val clean = text.replace(Regex("""[*`#>]"""), " ").trim().take(TextToSpeech.getMaxSpeechInputLength())
         if (clean.isEmpty()) return
         val engine = tts
         if (engine == null || !ttsReady) {
+            isSpeaking = false
+            localSpeech = false
             if (openWindowAfter && isSessionActive) {
                 commandWindowUntilMs = System.currentTimeMillis() + SESSION_TIMEOUT_MS
             }
@@ -1767,6 +1743,7 @@ class WakeWordService : Service() {
         }
     }
 
+    @Synchronized
     fun stopPlayback(silent: Boolean = true, notifyServer: Boolean = false) {
         ClariceWatchService.cancel()
         localSpeech = false
@@ -1774,7 +1751,6 @@ class WakeWordService : Service() {
         activeSttCall?.cancel()
         speechBridge?.cancelActive()
         brainLane.queue.clear()
-        activeServerTurnId.incrementAndGet()
         speechSeq.incrementAndGet()
         openCommandWindowAfterSpeech = false
         streamFinishedForActiveGen = true

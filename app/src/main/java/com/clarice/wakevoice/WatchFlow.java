@@ -20,6 +20,8 @@ public final class WatchFlow {
         boolean type(Screen s, boolean inSearch, String text);
         boolean submitSearch(Screen s);
         int openContact(Screen s,String name);
+        default int visibleContact(Screen s,String name){return 0;}
+        default boolean focusComposer(Screen s){return false;}
         boolean sendChecked(Screen s);
         boolean openResult(Screen s, int index);
         boolean scroll(Screen s, boolean up);
@@ -136,6 +138,11 @@ public final class WatchFlow {
             current=await(ui,2400,s->pkg.equals(s.app)&&!s.composer&&(s.magnifier||s.search));
             if(current==null)return "Não encontrei a lista de conversas. Deixei a tela como está.";
         }
+        if(!contact.isEmpty() && !current.search && !current.composer && chat(pkg)){
+            int visible=ui.visibleContact(current,contact);
+            if(visible>0)return null;
+            if(visible<0)return "Qual dos dois contatos? Encontrei mais de uma correspondência.";
+        }
         if(!current.search){
             ui.progress("Localizando a pesquisa");
             Screen field=readySearch(ui,current);
@@ -247,6 +254,21 @@ public final class WatchFlow {
         if(order.destructive || order.op==Op.DANGEROUS)return "Esta ação envolve exclusão ou perda de dados. Deixei a tela sob seu controle para você concluir manualmente.";
         if(order.op==Op.HELP)return "Diga mande uma mensagem para, depois o nome, dizendo, e o texto.";
         Screen s=ui.read();
+        if(order.op==Op.CHECK_APP){
+            if(!allowed(s.app))return "Não confirmei qual aplicativo está aberto. Não vou mudar de tela.";
+            return "Agora vejo "+nameOf(s)+". Não vou mudar de aplicativo.";
+        }
+        if(order.op==Op.FOCUS_MESSAGE){
+            if(!chat(s.app)||!s.composer||s.search||s.title.isEmpty())
+                return "Abra a conversa em que deseja escrever.";
+            if(!ui.focusComposer(s))return "Não consegui selecionar o campo de mensagem.";
+            Screen fresh=ui.read();
+            if(!s.app.equals(fresh.app)||s.window!=fresh.window||!s.title.equals(fresh.title)
+                    ||!fresh.composer||fresh.search||!fresh.draft.equals(s.draft))return "A tela mudou. Parei.";
+            if(!fresh.draft.isEmpty())return "Campo selecionado. Mantive o rascunho anterior.";
+            follow=new Follow(fresh,"",ui.now(),false);
+            return "Campo selecionado. Qual é a mensagem?";
+        }
         if(order.op==Op.ASK_ACTION)return "Qual botão ou campo você quer usar?";
         if(order.op==Op.FOLLOW && last==null && priorField!=null){
             if(key(order.text).matches("^(?:nao|nunca|cancela|esquece)\\b.*"))return "Cancelei.";
@@ -262,6 +284,8 @@ public final class WatchFlow {
             if(name.isEmpty()||name.length()>90||name.matches(".*[?:;].*"))return "Repita o pedido com o nome do contato.";
             return message(ui,s,followSend(last.pkg,name,last.text,last.directSend));
         }
+        if(order.op==Op.SEND && order.app.isEmpty() && order.who.isEmpty() && !chat(s.app)
+                && !order.directSend)return "Abra a conversa em que deseja escrever.";
         if((order.op==Op.CONTACT||order.op==Op.SEND)&&order.app.isEmpty()){
             return runSingle(forApp(order,chat(s.app)?s.app:WA),ui);
         }
