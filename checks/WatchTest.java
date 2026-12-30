@@ -18,6 +18,17 @@ public final class WatchTest {
         boolean wrongHeader, brokenSearch, uncertain, rejectSend, directSendMode, mediaPlaying, cleared, switchedPrev;
         String lastTap = "", sentText = "";
         long clock=100;
+        boolean directory,keyboard;
+        int rowClicks,backs;
+        String[] names={};
+        public boolean searchDirectory(){return directory;}
+        public boolean selectContact(Screen old,int i,String name){
+            if(!s.search||!s.contacts.equals(old.contacts)||!name.equals(s.contacts.get(i)))return false;
+            rowClicks++;chat(wrongHeader?"Outra pessoa":name);return true;
+        }
+        void results(String... items){
+            directory=true;names=items;s.app=WA;s.magnifier=true;
+        }
         String run(String text) {
             VoiceOrder o=parse(text);
             if(o==null&&flow.needsReply())o=follow(text);
@@ -61,7 +72,13 @@ public final class WatchTest {
             if(search && !old.search)throw new AssertionError("Missing search field");
             if(!search && !old.composer)throw new AssertionError("Missing message field");
             writes++;
-            if(search)s.query=value;
+            if(search){
+                s.query=value;
+                if(directory){
+                    s.contacts.clear();
+                    for(String item:names)if(contactMatch(item,value))s.contacts.add(item);
+                }
+            }
             else{s.draft=value;s.send=true;}
             return true;
         }
@@ -79,6 +96,7 @@ public final class WatchTest {
             return visibleRow ? openContact(old,name) : 0;
         }
         public int openContact(Screen old,String name){
+            if(directory)return 0;
             if(choices!=1)return choices==0?0:-1;
             chat(wrongHeader?"Different":name);
             return 1;
@@ -94,7 +112,11 @@ public final class WatchTest {
         }
         public boolean openResult(Screen old,int index){selection=index;s.player=true;return true;}
         public boolean scroll(Screen old,boolean up){scrolls+=up?-1:1;return true;}
-        public boolean back(Screen old){return launch(old.app);}
+        public boolean back(Screen old){
+            backs++;
+            if(keyboard){keyboard=false;return true;}
+            return launch(old.app);
+        }
         public boolean play(Screen old,Op op){return true;}
     }
 
@@ -443,6 +465,114 @@ public final class WatchTest {
         }catch(InterruptedException e){throw new AssertionError(e);}
         finally{go.countDown();lane.shutdownNow();}
 
+        for(String phrase:new String[]{"Manda mensagem pro Nilo", "Quero mandar uma mensagem para o Nilo",
+                "Manda pra mim uma mensagem pro Nilo", "Procura o contato do Nilo", "Abra a conversa com Nilo",
+                "Quero falar com o Nilo","Manda uma mensagem pra Nilo por favor"}){
+            VoiceOrder expected=parse(phrase);
+            check(expected!=null && expected.op==Op.CONTACT && expected.who.equals("Nilo")&&!expected.directSend,phrase);
+        }
+        check(WA.equals(parse("Abre o uati zapi").app),"alternative local transcription");
+        check(parse("fechar aplicativo").op==Op.CLOSE_APP&&parse("fecha o zap").op==Op.CLOSE_APP,"close app");
+        check(Navigation.inScope(parse("digite boa tarde"),WA,WA),"stay on selected messenger");
+        check(!Navigation.inScope(parse("digite boa tarde"),WA,YT),"reject moved window");
+        check(!Navigation.inScope(parse("Pesquise neblina no YouTube"),WA,WA),"no implicit switch");
+        check(!Navigation.inScope(parse("Abre o YouTube"),WA,WA),"require close first");
+        check(!Navigation.inScope(parse("Abra o navegador e pesquise o clima"),WA,WA),"no forced internet");
+        check(Navigation.inScope(parse("Abra o YouTube"),"",WA),"new app after close");
+        check(Navigation.inScope(parse("Feche o WhatsApp"),WA,WA),"release with spoken close");
+        check(!Navigation.inScope(parse("Feche o WhatsApp"),WA,YT),"never close different foreground");
+        check(parse("Mostra o mouse").op==Op.POINTER&&parse("mostrar mouse").op==Op.POINTER,"cursor wake");
+        check(parse("desce").op==Op.DOWN&&VoicePointer.command("desce",false).isEmpty(),"normal scroll if cursor off");
+        check(VoicePointer.command("vai pra esquerda",true).equals("left1"),"left");
+        check(VoicePointer.command("um pouquinho pra direita",true).equals("right0"),"fine move");
+        check(VoicePointer.command("desce",true).equals("down1"),"down");
+        check(VoicePointer.command("sobe duas vezes",true).equals("up2"),"repeat");
+        check(VoicePointer.command("clica aqui",true).equals("tap"),"targeted tap");
+        check(VoicePointer.command("clique aqui",false).isEmpty(),"no tap without cursor");
+        check(VoicePointer.command("esconder o mouse",true).equals("off"),"hide pointer");
+        check(VoicePointer.command("não clica",true).isEmpty(),"negation");
+        check(VoicePointer.command("Digite desce",true).isEmpty(),"dictation is data");
+        VoicePointer cursor=new VoicePointer();
+        check(cursor.move("center",WA,7,700,1500)&&cursor.x==350&&cursor.y==750,"center");
+        check(cursor.move("left1",WA,7,700,1500)&&cursor.x<350,"move");
+        check(cursor.move("left9",WA,7,700,1500)&&cursor.x==4,"clamp");
+        check(!cursor.move("right1",WA,8,700,1500)&&!cursor.visible(),"drop cursor if window changes");
+        cursor.move("center",WA,7,700,1500);
+        check(!cursor.move("down1",YT,7,700,1500),"drop cursor if app changes");
+        cursor.move("center",WA,7,700,1500);
+        check(!cursor.move("up2",WA,7,1500,700),"drop after rotation");
+        for(String label:new String[]{"Enviar","Chamada de voz","Microfone","Pagar","Compartilhar","Senha","Confirmar","Gravar áudio","Excluir","Videochamada"})
+            check(!Navigation.pointerSafe(label),"pointer denies "+label);
+        check(Navigation.pointerSafe("Pesquisar"),"search safe");
+        d=new Device();d.results("Nilo");d.directSendMode=true;
+        String reply=d.run("manda mensagem pro Nilo");
+        check(d.rowClicks==1&&d.s.title.equals("Nilo")&&d.writes==1&&d.flow.needsReply()&&reply.contains("mensagem"),"open only after search");
+        check(d.s.draft.isEmpty()&&d.sends==0,"recipient alone never sends");
+        d.run("bom dia");check(d.s.draft.equals("bom dia")&&d.flow.awaiting()&&d.sends==0,"review continuation");
+        d.run("confirmo o envio");check(d.sends==1,"one confirmed send");
+        d=new Device();d.results("Nilo");d.chat("Nilo");
+        d.run("manda mensagem pro Nilo");
+        check(d.writes==0&&d.rowClicks==0&&d.flow.needsReply(),"already in correct conversation");
+        d.run("manda um oi");check(d.s.draft.equals("oi")&&d.sends==0&&d.flow.awaiting(),"short natural greeting");
+        d=new Device();d.results("Nilo");d.chat("Outra");d.keyboard=true;
+        d.run("manda mensagem pro Nilo");
+        check(d.backs==2&&d.rowClicks==1&&d.s.title.equals("Nilo"),"first back dismisses keyboard");
+        d=new Device();d.results("Nilo");d.chat("Outra");d.s.draft="anterior";
+        d.run("manda mensagem pro Nilo");
+        check(d.backs==0&&"anterior".equals(d.s.draft)&&d.writes==0,"draft in old chat preserved");
+        d=new Device();d.results("Nilo");d.wrongHeader=true;
+        d.run("manda mensagem pro Nilo dizendo oi");
+        check(d.writes==1&&d.s.draft.isEmpty()&&d.sends==0&&!d.flow.needsReply(),"wrong title blocks typing");
+        d=new Device();d.results("Nilo Sol","Nilo Lua");d.directSendMode=true;
+        d.run("manda mensagem pro Nilo dizendo boa tarde");
+        check(d.flow.choosing()&&d.rowClicks==0&&d.sends==0,"two names require choice");
+        d.run("a segunda");
+        check(d.s.title.equals("Nilo Lua")&&d.rowClicks==1&&d.s.draft.equals("boa tarde")&&d.flow.awaiting()&&d.sends==0,"ordinal preserves request");
+        d=new Device();d.results("Nilo Sol","Nilo Lua");
+        d.run("Mande mensagem pro Nilo");d.run("Nilo Lua");
+        check(d.s.title.equals("Nilo Lua")&&d.flow.needsReply()&&d.s.draft.isEmpty(),"full name confirmation");
+        d=new Device();d.results("Nilo Sol","Nilo Lua");
+        d.run("Mande mensagem pro Nilo");java.util.Collections.reverse(d.s.contacts);d.run("a segunda");
+        check(d.rowClicks==0&&d.sends==0&&!d.flow.choosing(),"never re-use changed result list");
+        d=new Device();d.results("Nilo Sol","Nilo Lua");
+        d.run("Mande mensagem pro Nilo");d.clock+=31000;d.run("a primeira");
+        check(d.rowClicks==0&&!d.flow.choosing(),"choice expires");
+        d=new Device();d.results("Nilo Sol");d.run("Mande mensagem pro Nilo");
+        check(d.rowClicks==0&&d.flow.choosing(),"single partial match still asks");
+        d.run("clica na primeira");check(d.rowClicks==1&&d.s.title.equals("Nilo Sol"),"choose first");
+        d=new Device();d.results("Nilo Sol","Nilo Lua");d.run("pesquise Nilo");d.run("a segunda");
+        check(d.s.title.equals("Nilo Lua")&&d.rowClicks==1&&!d.flow.needsReply(),"manual search then second");
+        d=new Device();d.results("Nilo");d.s.app="";
+        d.run("Abra o WhatsApp e mande mensagem pro Nilo");
+        check(d.launches==1&&d.rowClicks==1&&d.flow.needsReply(),"chain search on launch");
+        d=new Device();d.chat("Nilo");d.directSendMode=true;d.run("fala pra ele que vou chegar");
+        check(d.s.draft.equals("vou chegar")&&d.sends==0&&d.flow.awaiting(),"reply to visible chat only");
+        d=new Device();d.s.unavailable="Tela protegida";d.run("manda mensagem pro Nilo");
+        check(d.launches==0&&d.writes==0,"protected foreground cannot trigger implicit app switch");
+        d=new Device();d.results("Nilo Sol","Nilo Lua");
+        d.run("clica na lupa");check(d.flow.needsQuery(d.clock),"messenger search expects a name");
+        d.flow.run(follow("Nilo"),d);
+        check(d.flow.matchesChoices(d.s,d.clock)&&d.rowClicks==0&&d.flow.choosing(),"numbered matched results");
+        d.flow.invalidateChoices();d.run("a segunda");
+        check(d.rowClicks==0&&!d.flow.choosing(),"scroll invalidates previous list");
+        check(ordinal("clica na segunda conversa")==2 && ordinal("a segunda da lista")==2,"list ordinals");
+        String personId="conversations_row_contact_name";
+        check(Navigation.rowName("Nilo Mar","nilo",personId,Navigation.contactSection("Conversas"),315,340,105,210),"chat in top section");
+        check(Navigation.rowName("Nilo Sol","nilo","",Navigation.contactSection("Pessoas"),320,345,105,210),"visible name without a stable id");
+        check(!Navigation.rowName("Nilo foi ao parque","nilo","",Navigation.contactSection("Mensagens"),315,340,106,210),"message results are not contacts");
+        check(!Navigation.rowName("Nilo","nilo",personId,Navigation.contactSection("Mensagens"),315,340,106,210),"section beats a reused title id");
+        check(!Navigation.rowName("Nilo","nilo","",null,315,340,106,210),"unmarked item is not a contact");
+        check(!Navigation.rowName("Nilo","nilo","row_preview",true,315,340,106,210),"preview rejected");
+        check(!Navigation.rowName("Nilo","nilo","",true,390,340,106,210),"second line rejected");
+        check(!Navigation.rowName("Nilo","nilo","",true,112,340,700,210),"not an entire list");
+        check(!Navigation.rowName("Nilópolis","nilo",personId,true,315,340,105,210),"word boundary");
+        check(!Navigation.rowName("Nilo","nilo",personId,false,315,340,105,210),"closed section");
+        check(Navigation.contactSection("Links")==Boolean.FALSE&&Navigation.contactSection("Perguntar")==null,"ignore chips");
+        d=new Device();d.results("Nilo");d.s.app="";d.s.home=true;d.s.unavailable="Painel inicial";
+        d.run("manda mensagem pro Nilo");
+        check(d.launches==1&&d.rowClicks==1&&d.flow.needsReply()&&d.sends==0,"named order from home");
+        d=new Device();d.results("Nilo Lua","Nilo Sol");d.run("manda mensagem pro Nilo");d.flow.expire();d.run("a segunda");
+        check(d.rowClicks==0&&!d.flow.choosing(),"delayed timeout cannot reinterpret an ordinal");
         System.out.println("OK: "+checks+" assertions. Simulated window adapter, no live messages.");
     }
 }

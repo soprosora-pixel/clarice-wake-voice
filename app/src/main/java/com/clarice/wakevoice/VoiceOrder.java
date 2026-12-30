@@ -26,7 +26,7 @@ public final class VoiceOrder {
     public enum Op {
         OPEN, SEARCH, SUBMIT, CONTACT, WRITE, SEND, CONFIRM, CANCEL, READ, RESULT,
         DOWN, UP, BACK, PAUSE, PLAY, NEXT, PREV, HELP, LAUNCH, TAP, HOME, LIST, INTERNET, FOLLOW,
-        PREV_APP, CORRECT, CLEAR_TEXT, DANGEROUS, PLAY_QUERY, ASK_TEXT, ASK_ACTION, FOCUS_MESSAGE, CHECK_APP
+        PREV_APP, CORRECT, CLEAR_TEXT, DANGEROUS, PLAY_QUERY, ASK_TEXT, ASK_ACTION, FOCUS_MESSAGE, CHECK_APP, POINTER, CHOOSE, CLOSE_APP
     }
     public final Op op;
     public final String app, who, text;
@@ -48,7 +48,7 @@ public final class VoiceOrder {
     private static VoiceOrder simple(Op op) { return new VoiceOrder(op,"","","",0,false,false,null); }
 
     static final String YOU = "you\\s*tube";
-    static final String ZAP = "(?:uats(?:ap|ape)?|whats?\\s*app?|wats?\\s*app?|whats|zap(?:\\s*zap)?)";
+    static final String ZAP = "(?:uati?\\s*zap[ei]?|uats(?:ap|ape)?|whats?\\s*app?|wats?\\s*app?|whats|zap(?:\\s*zap)?)";
     static final String TG_WORD="(?:tele\\s*gra[mn]|telegram|telegr[aã])";
     static final String CHAT="(?:"+ZAP+"|"+TG_WORD+")";
     private static final String IN = "(?:(?:no|pelo|do|para o|pro|na)\\s+)?";
@@ -118,6 +118,9 @@ public final class VoiceOrder {
             case CONTACT:return appName(app)+" • procurar conversa";
             case SEARCH:return "Pesquisa reconhecida";
             case PLAY_QUERY:return "Pesquisar e reproduzir";
+            case POINTER:return "Ponteiro por voz";
+            case CHOOSE:return "Conferindo opção";
+            case CLOSE_APP:return "Voltar ao início";
             case FOCUS_MESSAGE:return "Localizar campo de mensagem";
             case CHECK_APP:return "Conferir aplicativo";
             case ASK_ACTION:case ASK_TEXT:return "Completar pedido";
@@ -181,6 +184,22 @@ public final class VoiceOrder {
         return t.matches(".*\\b(?:mand[ae]|envi[ae]|mandar|enviar) (?:ai )?"+MSG+"(?: .*)?")
             ||t.matches("(?:(?:agora|por favor|pode) )?(?:clique|clica|clicar|lica|digite|digita|digitar|role|rola|toque|aperte|aperta|pesquise|pesquisa|selecione|manda abrir|da play|de play)(?: .*)?");
     }
+    static boolean looksLikeControl(String spoken){
+        return labelKey(spoken).matches("(?:(?:agora|entao|por favor|pode|quero que voce) )?(?:abra|abre|abrir|entre|entra|envie|envia|enviar|manda|mande|mandar|procura|procure|busca|busque|pesquise|pesquisa|clica|clique|digita|digite|digitar|toque|toca|responda|responde|escreva|escreve|rola|role|sobe|desce|esquerda|direita|mouse|maus|cursor|ponteiro)(?: .*)?");
+    }
+    static int ordinal(String spoken) {
+        String t=labelKey(spoken).replaceFirst("^(?:(?:pode ser|escolho|quero|escolha|selecione|clica|clique|abra|abre|toca|toque|vai|e) )?(?:(?:na|no|a|o|em) )?(?:(?:opcao|contato|numero|conversa) )?","")
+                .replaceFirst(" (?:da lista|opcao|contato|resultado|de cima|pessoa|conversa|da pesquisa)$","");
+        String[] words={"","primeir[oa]|um|uma","segund[oa]|dois|duas","terceir[oa]|tres","quart[oa]|quatro","quint[oa]|cinco","sext[oa]|seis","setim[oa]|sete","oitav[oa]|oito","non[oa]|nove"};
+        for(int n=1;n<words.length;n++)if(t.matches(words[n]+"|"+n))return n;
+        return 0;
+    }
+    static boolean contactMatch(String candidate,String query){
+        String c=contactKey(candidate),q=contactKey(query);
+        return !q.isEmpty()&&(c.equals(q)||c.startsWith(q+" "));
+    }
+    static VoiceOrder pointer(String cmd){return new VoiceOrder(Op.POINTER,"","",cmd,0,false,false,null);}
+    static VoiceOrder choice(int n){return new VoiceOrder(Op.CHOOSE,"","","",n,false,false,null);}
     static VoiceOrder clarification(){return simple(Op.ASK_ACTION);}
     // A status question must never launch the app it mentions.
     static boolean navigationQuestion(String raw) {
@@ -205,6 +224,13 @@ public final class VoiceOrder {
         if(k.matches("pare|para|parar|cancela|cancelar|cancele|deixa pra la|deixa para la|nao envie|nao envia|nao mande|nao manda|cancela o envio|esquece|esquece isso")) return simple(Op.CANCEL);
         if(k.equals("confirmo o envio") && key(input).replaceFirst("[.!?]+$","").matches("(?:(?:oi )?clarice[, ]+)?confirmo o envio")) return simple(Op.CONFIRM);
         String label=labelKey(s);
+        String cmd=VoicePointer.command(s,false);
+        if(!cmd.isEmpty())return pointer(cmd);
+        if(label.matches("(?:fechar|fecha|feche|sair|saia|sai) (?:(?:d[oae]|o|esse|este) )?(?:app|aplicativo|programa|"+CHAT+"|"+YOU+")"))
+            return new VoiceOrder(Op.CLOSE_APP,label.matches(".*\\b"+YOU+"$")?YT:chatTarget(label),"","",0,false,false,null);
+        int rank=ordinal(label);
+        if(rank>0&&label.matches("(?:(?:a|o|na|no|e|quero|escolho|pode ser|opcao|numero) .+|(?:primeir|segund|terceir|quart|quint|sext|setim|oitav|non)[oa])"))
+            return choice(rank);
         if(navigationQuestion(s))return simple(Op.CHECK_APP);
         if(label.matches("(?:(?:voce|ce|tu) )?(?:(?:esta|ta) (?:vendo|enxergando)|(?:consegue )?(?:ver|enxergar|ler)|ve|enxerga|leia|le) (?:a |essa |minha |a minha )?tela(?: (?:do|no) (?:meu )?(?:celular|telefone|aparelho))?(?: clarice)?"))
             return simple(Op.READ);
@@ -248,6 +274,18 @@ public final class VoiceOrder {
 
         raw=raw.replaceFirst("(?iu)^(?:"+OPEN+")("+CHAT+"|"+YOU+") do meu celular\\b","abra $1");
         raw=raw.replaceFirst("(?iu)^("+SEND+") a[ií] (?="+MSG+"\\b)","$1 ");
+        // Normalize only the instruction. Preserve the dictated text after the recipient.
+        raw=raw.replaceFirst("(?iu)^(?:faz o seguinte[, ]+|(?:eu )?(?:quero|preciso|gostaria de|vou) )(?=(?:mandar|enviar) )","")
+               .replaceFirst("(?iu)^(?:manda|mande|envia|envie) (?:pra mim |para mim |a[ií] )(?=(?:uma |a )?mensagem )","mande ")
+               .replaceFirst("(?iu)^(?:fala|fale|conversa|converse|quero falar|quero conversar) com (?:a |o )?","abra a conversa com ")
+               .replaceFirst("(?iu)^(?:abr[ae]|entr[ae]|procura|procure|busca|busque|pesquis[ae]) (?:na |a |o |no )?(?:conversa|chat|contato) (?:d[oae]|com|para) (?:o |a )?","abra a conversa com ")
+               .replaceFirst("(?iu)^(?:procure|procura|pesquise|pesquisa|busque|busca) (?:pelo |o |a )?(?:contato |nome )(?:(?:d[oa]|de) )?","abra a conversa com ")
+               .replaceFirst("(?iu)^("+SEND+" (?:uma |a )?mensagem) (?:p(?:ra|ara) mim )?(?:l[aá] |a[ií] )?(?:pro|pra|para o|para a|para) (?:meu amigo |minha amiga |o contato |a pessoa )?", "$1 para ");
+        if(raw.matches("(?iu)^(?:"+SEND+" (?:uma |a )?mensagem|abra a conversa) .+") &&
+                !raw.matches("(?iu).*\\b(?:dizendo|falando|escrevendo|com o texto|que)\\b.*"))
+            raw=raw.replaceFirst("(?iu)(?:,? (?:por favor|pra mim|para mim|agora|a[ií]))[.!?]*$","");
+        s=raw.replaceFirst("[.!?]+$","").trim();
+        k=key(s);
         Matcher before=Pattern.compile("^(?:no|pelo) ("+CHAT+")[, ]+("+SEND+" .+)$",FLAGS).matcher(raw);
         if(before.matches())raw="abra "+before.group(1)+" e "+before.group(2);
         Matcher browser=Pattern.compile("^"+OPEN+"(?:navegador|chrome|google)[, ]+(?:e )?"+SEARCH+" (?:no google |na internet )?(?:por )?(.+)$",FLAGS).matcher(raw);
@@ -361,14 +399,17 @@ public final class VoiceOrder {
         m=TAP.matcher(s);
         if(m.matches())return new VoiceOrder(Op.TAP,"","",m.group(1).trim(),0,false,false,null);
 
+        Matcher quickReply=Pattern.compile("^(?:(?:responde|responda|responder)(?: (?:pra|para) (?:ele|ela))?|(?:fala|fale|diz|diga|manda|mande|envia|envie) (?:pra|para) (?:ele|ela))(?: que| dizendo)?[, :]+(.+)$",FLAGS).matcher(raw);
+        if(quickReply.matches())return followSend("","",spokenBody(quickReply.group(1)),false);
+        if(k.matches("(?:manda|mande|envia|envie|diga|diz) (?:uma? )?(?:oi|ola|oizinho|bom dia|boa tarde|boa noite|abraco|beijo)"))
+            return followSend("","",spokenBody(s.substring(s.indexOf(' ')+1)),false);
         String destination=chatTarget(s);
         m=DIRECT.matcher(raw);
         if(m.matches())return new VoiceOrder(Op.SEND,chatTarget(raw.substring(0,m.start(2))),cleanName(m.group(1)),m.group(2).trim(),0,true,false,null);
         m=CONTACT.matcher(s);
         if(m.matches()){
             if(key(m.group(1)).matches(".*(?:[!?;]|\\. |\\b(?:mand[ae]|envi[ae]|abr[ae]) (?:uma |o )?).*"))return simple(Op.HELP);
-            boolean wantsSend = key(s).matches("^(?:mand[ae]|envi[ae]|mandar|enviar|diga)\\b.*");
-            return new VoiceOrder(Op.CONTACT,destination,cleanName(m.group(1)),"",0,wantsSend,false,null);
+            return new VoiceOrder(Op.CONTACT,destination,cleanName(m.group(1)),"",0,false,false,null);
         }
         m=BODY_FIRST.matcher(s);
         if(m.matches() && !key(m.group(1)).matches(MSG) && !key(m.group(1)).matches("(?:no |pelo )?"+CHAT)

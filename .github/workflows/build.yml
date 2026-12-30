@@ -5,8 +5,29 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  voices:
+    name: Verificar e preparar modelos de voz
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: voice-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/sherpa-onnx.aar
+            app/src/main/assets/voice20.zip
+          key: clarice-voice-v2-${{ hashFiles('tools/offline_voice.py') }}
+      - if: steps.voice-cache.outputs.cache-hit != 'true'
+        run: python3 tools/offline_voice.py
   build:
+    needs: [voices, android-window]
     name: Compile Clarice Wake Voice APK
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -15,6 +36,13 @@ jobs:
       - name: Checkout código
         uses: actions/checkout@v4
 
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            app/libs/sherpa-onnx.aar
+            app/src/main/assets/voice20.zip
+          key: clarice-voice-v2-${{ hashFiles('tools/offline_voice.py') }}
+          fail-on-cache-miss: true
       - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
@@ -33,7 +61,7 @@ jobs:
         run: |
           SRC=app/src/main/java/com/clarice/wakevoice
           mkdir -p "$RUNNER_TEMP/controller-check"
-          javac --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/controller-check" "$SRC/VoiceCapture.java" "$SRC/SpeechNames.java" "$SRC/PersonalVocab.java" "$SRC/Navigation.java" "$SRC/VoiceOrder.java" "$SRC/WatchFlow.java" checks/WatchTest.java
+          javac --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/controller-check" "$SRC/VoicePointer.java" "$SRC/VoiceCapture.java" "$SRC/SpeechNames.java" "$SRC/PersonalVocab.java" "$SRC/Navigation.java" "$SRC/VoiceOrder.java" "$SRC/WatchFlow.java" checks/WatchTest.java
           java -cp "$RUNNER_TEMP/controller-check" com.clarice.wakevoice.WatchTest
 
       - name: Build Release APK
@@ -50,7 +78,7 @@ jobs:
           OUT_DIR="app/build/outputs/apk/signed"
           mkdir -p "$OUT_DIR"
           IN_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-          OUT_APK="$OUT_DIR/Clarice-Wake-Voice-1.9.apk"
+          OUT_APK="$OUT_DIR/Clarice-Wake-Voice-2.0.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           if [ -z "$CLARICE_KEYSTORE_B64" ]; then
             echo "Erro: secret CLARICE_KEYSTORE_B64 ausente." >&2
@@ -71,7 +99,7 @@ jobs:
       - name: Verificar versão e assinatura de atualização
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/signed/Clarice-Wake-Voice-1.9.apk"
+          APK="app/build/outputs/apk/signed/Clarice-Wake-Voice-2.0.apk"
           TOOLS=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)")
           "$TOOLS/apksigner" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
           EXPECTED=9085ec3a746be0163410081b6df301fc458e39f5c6ec5a18203c0818cb51fa9e
@@ -80,18 +108,20 @@ jobs:
           "$TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/package.txt"
           INFO=$(grep '^package:' "$RUNNER_TEMP/package.txt")
           echo "$INFO"
-          [[ "$INFO" == *"name='com.clarice.wakevoice'"* && "$INFO" == *"versionCode='10'"* && "$INFO" == *"versionName='1.9'"* ]]
+          [[ "$INFO" == *"name='com.clarice.wakevoice'"* && "$INFO" == *"versionCode='11'"* && "$INFO" == *"versionName='2.0'"* ]]
           sha256sum "$APK" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK como artefato
         uses: actions/upload-artifact@v4
         with:
-          name: clarice-wake-voice-1.9
-          path: app/build/outputs/apk/signed/Clarice-Wake-Voice-1.9.apk
+          name: clarice-wake-voice-2.0
+          path: app/build/outputs/apk/signed/Clarice-Wake-Voice-2.0.apk
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 5
 
   android-window:
+    needs: voices
     name: Android 14 • controles visíveis em conversa de teste
     runs-on: ubuntu-latest
     permissions:
@@ -101,6 +131,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            app/libs/sherpa-onnx.aar
+            app/src/main/assets/voice20.zip
+          key: clarice-voice-v2-${{ hashFiles('tools/offline_voice.py') }}
+          fail-on-cache-miss: true
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -130,7 +167,7 @@ jobs:
           fi
           test -s "$ANDROID_AVD_HOME/voice_test.avd/config.ini"
           emulator -list-avds
-          emulator -avd voice_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 2048 -cores 2 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator -avd voice_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 3072 -cores 2 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           ready=0
           for tick in $(seq 1 75); do

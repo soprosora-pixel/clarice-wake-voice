@@ -83,6 +83,53 @@ public final class AndroidWindowTest {
         public boolean back(WatchFlow.Screen s){return false;}
         public boolean play(WatchFlow.Screen s,Op op){return false;}
     }
+    @Test public void searchNamesIgnoreMessages(){
+        ui=inst.getUiAutomation();
+        AccessibilityServiceInfo info=ui.getServiceInfo();
+        info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        ui.setServiceInfo(info);
+        activity=(MainActivity)inst.startActivitySync(new Intent(inst.getTargetContext(),MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            inst.runOnMainSync(()->{
+                LinearLayout box=new LinearLayout(activity);
+                box.setOrientation(LinearLayout.VERTICAL);
+                EditText q=new EditText(activity);
+                q.setShowSoftInputOnFocus(false);
+                q.setId(R.id.search_src_text);
+                q.setHint("Pesquisar");q.setText("Nilo");box.addView(q,-1,dp(56));
+                for(String title:new String[]{"Conversas","Nilo Mar","Nilo Sol","Renata","Mensagens","Nilo Oculto"}){
+                    if(title.equals("Conversas")||title.equals("Mensagens")){
+                        TextView section=new TextView(activity);
+                        section.setText(title);
+                        box.addView(section,-1,dp(42));
+                        continue;
+                    }
+                    LinearLayout item=new LinearLayout(activity);
+                    item.setOrientation(LinearLayout.VERTICAL);
+                    item.setOnClickListener(v->taps.incrementAndGet());
+                    TextView name=new TextView(activity);
+                    if(!title.equals("Nilo Sol"))name.setId(R.id.conversations_row_contact_name);
+                    name.setText(title);
+                    item.addView(name,-1,dp(31));
+                    TextView preview=new TextView(activity);
+                    preview.setText("Nilo apareceu na prévia");
+                    item.addView(preview,-1,dp(25));
+                    box.addView(item,-1,dp(62));
+                }
+                activity.setContentView(box);
+            });
+            inst.waitForIdleSync();SystemClock.sleep(650);
+            Page p=screen();
+            assertTrue(p.screen.search);
+            assertFalse(p.screen.composer);
+            assertEquals(java.util.Arrays.asList("Nilo Mar","Nilo Sol"),p.screen.contacts);
+            assertEquals(2,p.contactRows.size());
+            assertTrue(p.contactRows.get(1).getParent().performAction(AccessibilityNodeInfo.ACTION_CLICK));
+            inst.waitForIdleSync();
+            assertEquals(1,taps.get());
+        }finally{inst.runOnMainSync(activity::finish);}
+    }
     @Test public void privateReportExport() throws Exception {
         String secret="private-sample-invalid.example";
         String masked=MatrixSnapshot.codes(secret,"BRAIN:"+secret,secret,"Falha "+secret);

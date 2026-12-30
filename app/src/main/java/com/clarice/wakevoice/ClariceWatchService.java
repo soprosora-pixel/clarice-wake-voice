@@ -49,7 +49,21 @@ public final class ClariceWatchService extends AccessibilityService {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile JarvisOverlay overlay;
+    private final VoicePointer pointer=new VoicePointer();
+    static boolean pointerActive(){ClariceWatchService l=instance;return l!=null&&l.pointer.visible();}
+    static boolean pinned(){ClariceWatchService l=instance;return l!=null&&!l.pinnedApp.isEmpty();}
+    private void dropPointer(){
+        pointer.clear();
+        if(overlay!=null)overlay.position(-1,-1);
+    }
     private volatile String sessionApp="";
+    private volatile String pinnedApp="";
+    static boolean inMessenger(){
+        ClariceWatchService l=instance;return l!=null && chat(l.foreground());
+    }
+    static boolean hasChoice(){
+        ClariceWatchService l=instance;return l!=null && l.flow.choosing();
+    }
     private volatile long actionToken;
     private volatile long searchWindowUntil;
     private volatile boolean hasSearchResults;
@@ -59,11 +73,11 @@ public final class ClariceWatchService extends AccessibilityService {
     }
     public static boolean queryDue(){
         ClariceWatchService l=instance;
-        return l!=null && l.flow.needsQuery(SystemClock.elapsedRealtime()) && l.unlocked() && YT.equals(l.foreground());
+        return l!=null && l.flow.needsQuery(SystemClock.elapsedRealtime()) && l.unlocked() && (YT.equals(l.foreground())||chat(l.foreground()));
     }
     public static void forgetContext(){
         ClariceWatchService l=instance;
-        if(l!=null){l.sessionApp="";l.hasSearchResults=false;l.searchWindowUntil=0;}
+        if(l!=null){l.dropPointer();l.sessionApp="";l.pinnedApp="";l.hasSearchResults=false;l.searchWindowUntil=0;}
     }
     private String foreground(){
         try{
@@ -94,7 +108,7 @@ public final class ClariceWatchService extends AccessibilityService {
     }
     private static boolean usesCurrentApp(VoiceOrder o){
         switch(o.op){
-            case OPEN: case LAUNCH: case HOME: case PREV_APP: case INTERNET:
+            case OPEN: case CLOSE_APP: case LAUNCH: case HOME: case PREV_APP: case INTERNET:
             case READ: case CHECK_APP: case CANCEL: case DANGEROUS: return false;
             default: return o.app.isEmpty();
         }
@@ -125,6 +139,7 @@ public final class ClariceWatchService extends AccessibilityService {
         if(live!=null){
             live.sequence.incrementAndGet();
             live.flow.clear();
+            live.dropPointer();
             if(live.overlay!=null)live.overlay.hide();
         }
     }
@@ -167,19 +182,31 @@ public final class ClariceWatchService extends AccessibilityService {
     @Override public void onInterrupt(){cancel();}
     @Override public void onAccessibilityEvent(AccessibilityEvent e){
         if(e==null)return;
+        if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_SCROLLED&&flow.choosing()&&!runningAction()
+                &&chat(str(e.getPackageName()))){
+            flow.invalidateChoices();
+            if(overlay!=null)overlay.choices(Collections.emptyList());
+        }
         if(e.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
             CharSequence pChar=e.getPackageName();
             if(pChar!=null){
                 String nextPkg=pChar.toString();
                 if(!nextPkg.isEmpty()&&!nextPkg.equals(currentPkg)&&!"com.android.systemui".equals(nextPkg)){
+                    if(!nextPkg.contains("inputmethod")&&!nextPkg.equals(getPackageName())&&overlay!=null)
+                        overlay.choices(Collections.emptyList());
                     if(!currentPkg.isEmpty()&&!getPackageName().equals(currentPkg)) previousPkg=currentPkg;
                     currentPkg=nextPkg;
+                    if(!nextPkg.contains("inputmethod")&&!nextPkg.equals(getPackageName())
+                            && !sessionApp.isEmpty()&&!nextPkg.equals(sessionApp))dropPointer();
                 }
                 if(!nextPkg.equals(YT) && !Navigation.restrictedApp(nextPkg,"")
                     && !nextPkg.equals(getPackageName()) && !nextPkg.contains("inputmethod")){
                     searchWindowUntil=0; hasSearchResults=false;
                 }
-                if(flow.expecting() && !chat(nextPkg) && !Navigation.restrictedApp(nextPkg,"")) flow.clear();
+                if(nextPkg.matches(".*(?:launcher|quickstep).*")&&!runningAction()){
+                    pinnedApp="";sessionApp="";flow.clear();dropPointer();
+                }
+                if(flow.expecting() && !chat(nextPkg) && !nextPkg.equals(getPackageName()) && !Navigation.restrictedApp(nextPkg,"")) flow.clear();
             }
         }
     }
@@ -212,8 +239,12 @@ public final class ClariceWatchService extends AccessibilityService {
                     UiImpl ui=new UiImpl(()->request==sequence.get()&&active.getAsBoolean()&&
                         SystemClock.elapsedRealtime()<limit);
                     ui.guard();
+                    if(overlay!=null)overlay.choices(Collections.emptyList());
                     String visible=foreground();
-                    if(usesCurrentApp(order)&&((!sessionApp.isEmpty()&&!sessionApp.equals(visible))
+                    if(!Navigation.inScope(order,pinnedApp,visible)){
+                        flow.clear();
+                        answer="Mantive o aplicativo atual. Para trocar, diga fechar aplicativo.";
+                    }else if(usesCurrentApp(order)&&((!sessionApp.isEmpty()&&!sessionApp.equals(visible))
                             ||(!atDispatch.isEmpty()&&!atDispatch.equals(visible)))){
                         flow.clear();
                         answer="A tela mudou. Qual aplicativo devo usar?";
@@ -221,11 +252,32 @@ public final class ClariceWatchService extends AccessibilityService {
                         ui.progress(order.summary());
                         answer=flow.run(order,ui);
                     }
-                    if(request==sequence.get())sessionApp=foreground();
+                    if(request==sequence.get()){
+                        String after=foreground();
+                        if((order.op==Op.HOME&&answer.startsWith("Acionei"))||(order.op==Op.CLOSE_APP&&answer.startsWith("Pedi"))
+                                ||(order.op==Op.PREV_APP&&answer.startsWith("Voltei"))){
+                            pinnedApp="";sessionApp="";dropPointer();
+                        }else if(!after.isEmpty()&&((order.op==Op.OPEN&&order.app.equals(after))
+                                ||(order.op==Op.LAUNCH&&answer.startsWith("Aplicativo aberto."))
+                                ||(!order.app.isEmpty()&&order.app.equals(after)&&pinnedApp.isEmpty())
+                                ||(order.app.isEmpty()&&chat(after)&&pinnedApp.isEmpty()))){
+                            if(order.op!=Op.POINTER&&!pinnedApp.equals(after))dropPointer();
+                            pinnedApp=after;
+                            sessionApp=after;
+                        }else if(pinnedApp.isEmpty())sessionApp=after;
+                    }
+                    if(flow.choosing()&&request==sequence.get()&&overlay!=null){
+                        Page list=ui.inspect();
+                        if(flow.matchesChoices(list.screen,ui.now())){
+                            List<Rect> labels=new ArrayList<>();
+                            for(AccessibilityNodeInfo row:list.contactRows)labels.add(bounds(row));
+                            overlay.choices(labels);
+                        }
+                    }
                     if(flow.expecting()){
                         main.post(()->{if(request==sequence.get()&&flow.awaiting())
                             Toast.makeText(this,"Confira o rascunho. Diga “confirmo o envio” ou “cancelar”.",Toast.LENGTH_LONG).show();});
-                        main.postDelayed(()->{if(request==sequence.get())flow.clear();},30000);
+                        main.postDelayed(()->{if(request==sequence.get())flow.expire();},30000);
                     }
                 }catch(RuntimeException stopped){
                     flow.clear();
@@ -306,8 +358,11 @@ public final class ClariceWatchService extends AccessibilityService {
         if (n == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
         Rect r = bounds(n);
         if (r.isEmpty() || r.width() <= 2 || r.height() <= 2) return false;
+        return tapAt(r.centerX(),r.centerY());
+    }
+    private boolean tapAt(int x,int y){
         Path path = new Path();
-        path.moveTo(r.centerX(), r.centerY());
+        path.moveTo(x,y);
         GestureDescription gesture = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, 55))
                 .build();
@@ -327,11 +382,16 @@ public final class ClariceWatchService extends AccessibilityService {
         return ok.get();
     }
     private boolean clickSmart(AccessibilityNodeInfo n, String label) {
-        if (n == null) return false;
+        if(n==null||!n.refresh()||!usable(n)||!unlocked())return false;
+        AccessibilityNodeInfo owner=getRootInActiveWindow();
+        if(owner==null||owner.getWindowId()!=n.getWindowId()||!str(owner.getPackageName()).equals(str(n.getPackageName())))return false;
         Rect r = bounds(n);
         if (overlay != null && !r.isEmpty()) overlay.show(label, r);
         if (clickNode(n)) return true;
-        return usable(n) && tapBoundsFallback(n);
+        if(!n.refresh()||!usable(n)||!r.equals(bounds(n))||!unlocked()||!runningAction())return false;
+        AccessibilityNodeInfo latest=getRootInActiveWindow();
+        return latest!=null&&latest.getWindowId()==n.getWindowId()
+            &&str(latest.getPackageName()).equals(str(n.getPackageName()))&&tapBoundsFallback(n);
     }
     private static String currentText(AccessibilityNodeInfo n){
         if(n==null||(Build.VERSION.SDK_INT>=26&&n.isShowingHintText()))return "";
@@ -348,6 +408,10 @@ public final class ClariceWatchService extends AccessibilityService {
         final List<AccessibilityNodeInfo> videos=new ArrayList<>(), listItems=new ArrayList<>(),
             names=new ArrayList<>(), possibleNames=new ArrayList<>();
         final java.util.Map<AccessibilityNodeInfo,String> controls=new java.util.LinkedHashMap<>();
+        final List<AccessibilityNodeInfo> contactRows=new ArrayList<>();
+        final java.util.TreeMap<Integer,Boolean> sections=new java.util.TreeMap<>();
+        AccessibilityNodeInfo newChat;
+        final List<AccessibilityNodeInfo> pointerTargets=new ArrayList<>();
         final List<String> visibleSnippets=new ArrayList<>();
         AccessibilityNodeInfo search,composer,magnifier,submit,send,scrolling,focused,firstEditable;
         AccessibilityNodeInfo playerPlay,playerPause,playerNext,playerPrev,playerSurface;
@@ -364,6 +428,7 @@ public final class ClariceWatchService extends AccessibilityService {
             String desc=key(str(n.getContentDescription()));
             Rect b=bounds(n);
             shape=31*shape+b.hashCode()+rid.hashCode();
+            if(n.isClickable()||n.isEditable())pointerTargets.add(n);
             if(n.isScrollable()){
                 int score=Math.max(1,b.width())*Math.max(1,b.height());
                 if(score>scrollScore){scrolling=n;scrollScore=score;}
@@ -387,6 +452,11 @@ public final class ClariceWatchService extends AccessibilityService {
             boolean nearTop=b.centerY()<topLimit;
             boolean contact=messaging&&Navigation.whatsappPerson(rid);
             boolean title=messaging&&Navigation.whatsappTitle(rid);
+            if(messaging){
+                Boolean group=Navigation.contactSection(str(n.getText()));
+                if(group!=null&&clickable(n)==null)sections.put(b.centerY(),group);
+                if(desc.matches("nova conversa|iniciar conversa|new chat|new conversation")&&clickable(n)!=null)newChat=n;
+            }
             boolean navText=!messaging||contact||title||nearTop||rid.contains("search");
             String value=navText?str(n.getText()):"";
             String label=desc.isEmpty()?key(value):desc;
@@ -440,12 +510,33 @@ public final class ClariceWatchService extends AccessibilityService {
                 topTitle=value;
             }
             if(contact&&!value.isEmpty())names.add(n);
-            if(!nearTop&&rid.isEmpty()&&str(n.getClassName()).endsWith("TextView"))
+            if(!nearTop&&messaging&&!contact&&str(n.getClassName()).endsWith("TextView"))
                 possibleNames.add(n);
             boolean sendId=rid.matches("send|send_button|send_message_button|send_btn|button_send|send_message");
             boolean sendLabel=desc.matches("enviar|send|enviar mensagem|send message");
             if(n.isClickable()&&!nearTop&&((sendId&&(desc.isEmpty()||sendLabel))||(rid.isEmpty()&&sendLabel))){
                 send=n;senders++;
+            }
+        }
+        private void collectRows(){
+            if(!screen.search||screen.composer||screen.query.isEmpty())return;
+            // Order by geometry, not traversal. Only the first label of a row can be a name.
+            List<AccessibilityNodeInfo> candidates=new ArrayList<>(names);
+            candidates.addAll(possibleNames);
+            Collections.sort(candidates,Comparator.comparingInt(n->bounds(n).top));
+            java.util.Set<AccessibilityNodeInfo> seen=new java.util.HashSet<>();
+            for(AccessibilityNodeInfo n:candidates){
+                Rect b=bounds(n);
+                if(b.top<bounds(search).bottom)continue;
+                java.util.Map.Entry<Integer,Boolean> section=sections.floorEntry(b.centerY());
+                AccessibilityNodeInfo row=clickable(n);
+                if(!usable(row)||row.isCheckable()||!seen.add(row))continue;
+                Rect rb=bounds(row);
+                String name=str(n.getText());
+                if(!Navigation.rowName(name,screen.query,id(n),section==null?null:section.getValue(),
+                        b.centerY(),rb.centerY(),rb.height(),topLimit))continue;
+                screen.contacts.add(name);
+                contactRows.add(n);
             }
         }
         void complete(){
@@ -465,6 +556,10 @@ public final class ClariceWatchService extends AccessibilityService {
             screen.search=search!=null;screen.composer=composer!=null;
             screen.send=send!=null;screen.magnifier=magnifier!=null;screen.scroll=scrolling!=null;
             screen.draft=currentText(composer);screen.query=currentText(search);
+            if(chat(screen.app)){
+                collectRows();
+                if(newChat!=null&&!screen.composer&&!screen.search)screen.magnifier=true;
+            }
             screen.focused=focused!=null;
             screen.buttons=controls.size();
             screen.playing=playerPause!=null;
@@ -480,6 +575,7 @@ public final class ClariceWatchService extends AccessibilityService {
             else if(screen.search)sum.append(", barra de pesquisa aberta");
             else if(screen.results>0)sum.append(", ").append(screen.results).append(" resultados visíveis");
             else if(screen.magnifier)sum.append(", lupa visível");
+            if(!screen.contacts.isEmpty())sum.append(", ").append(screen.contacts.size()).append(" contatos correspondentes");
             if(screen.buttons>0)sum.append(", ").append(screen.buttons).append(" botões");
             if(hasPriceCue)sum.append(", valores/pagamento visíveis");
             if(!visibleSnippets.isEmpty()){
@@ -534,6 +630,8 @@ public final class ClariceWatchService extends AccessibilityService {
             if(root==null){p.screen.unavailable="O Android ainda não mostrou a janela. Tente de novo.";return p;}
             String pkg=str(root.getPackageName());
             if(!PhoneDirectory.permitted(ClariceWatchService.this,pkg)){
+                // A message order can start on Home or in Wake Voice. Never infer a target on a protected page.
+                p.screen.home=getPackageName().equals(pkg)||pkg.matches(".*(?:launcher|quickstep).*");
                 p.screen.unavailable="Abra o app desejado ou habilite em Testes e apps → Outros apps.";
                 return p;
             }
@@ -586,6 +684,17 @@ public final class ClariceWatchService extends AccessibilityService {
         @Override public boolean openSearch(Screen s){
             Page initial=check(s);
             AccessibilityNodeInfo m=initial.magnifier;
+            if(m==null&&whatsapp(s.app)&&!s.composer&&initial.newChat!=null){
+                if(!clickSmart(initial.newChat,"Nova conversa"))return false;
+                long end=now()+1900;
+                do{
+                    waitMs(110);
+                    Page list=inspect();
+                    if(!s.app.equals(list.screen.app))return false;
+                    if(list.screen.search)return true;
+                    if(list.magnifier!=null){m=list.magnifier;s=list.screen;break;}
+                }while(now()<end);
+            }
             if(m==null||!m.refresh()||m.getWindowId()!=s.window||!usable(m))return false;
             if(YT.equals(s.app))searchWindowUntil=now()+5000;
             guard();
@@ -595,7 +704,7 @@ public final class ClariceWatchService extends AccessibilityService {
             Page p=check(s);
             AccessibilityNodeInfo n=inSearch?p.search:(p.composer!=null?p.composer:p.focused);
             if(!usable(n)||(!inSearch&&chat(s.app)&&(s.title.isEmpty()||!s.draft.isEmpty())))return false;
-            if(YT.equals(s.app)&&inSearch&&!n.isFocused()){
+            if(inSearch&&!n.isFocused()){
                 n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
                 waitMs(80);
                 p=check(s);n=p.search;
@@ -723,8 +832,74 @@ public final class ClariceWatchService extends AccessibilityService {
                 return "Pesquisa enviada.";
             return "Preenchi a busca. Confirme a pesquisa no teclado.";
         }
+        private String movePointer(VoiceOrder order,Screen screen){
+            if(order.text.equals("off")){dropPointer();return "Ponteiro oculto.";}
+            if(!PhoneDirectory.permitted(ClariceWatchService.this,screen.app)||!screen.unavailable.isEmpty()||overlay==null){
+                dropPointer();return "Não posso usar o ponteiro nesta tela.";
+            }
+            android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+            getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(metrics);
+            int width=metrics.widthPixels,height=metrics.heightPixels;
+            if(!order.text.equals("tap")){
+                if(!pointer.move(order.text,screen.app,screen.window,width,height)){
+                    dropPointer();return "A tela mudou. Diga mostrar mouse.";
+                }
+                overlay.position(pointer.x,pointer.y);
+                return "Ponteiro posicionado.";
+            }
+            if(!pointer.matches(screen.app,screen.window,width,height)){
+                dropPointer();return "Diga mostrar mouse nesta tela.";
+            }
+            int x=pointer.x,y=pointer.y;
+            if(overlay==null||!overlay.at(x,y))return "O ponteiro não está visível. Diga mostrar mouse.";
+            Page page=check(screen);
+            if(page.privatePage||page.hasPriceCue)return "Confirme essa ação diretamente na tela.";
+            // Only a visible accessible control can be activated. Never dispatch blind coordinates.
+            AccessibilityNodeInfo target=null;
+            long area=Long.MAX_VALUE;
+            for(AccessibilityNodeInfo n:page.pointerTargets){
+                Rect b=bounds(n);
+                long size=(long)b.width()*b.height();
+                if(!b.contains(x,y)||size<=0||size>=area)continue;
+                area=size;target=n;
+            }
+            if(target==null||!target.refresh()||!usable(target)||target.getWindowId()!=screen.window
+                    ||!bounds(target).contains(x,y))return "Não encontrei um controle nesse ponto.";
+            if(target.equals(page.composer))return focusComposer(screen)?"Campo selecionado.":"Não consegui selecionar o campo.";
+            if(target.isEditable()){
+                if(!target.equals(page.search)&&chat(screen.app))return "Selecione o campo da mensagem.";
+                guard();
+                return target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)?"Campo selecionado.":"Não consegui selecionar o campo.";
+            }
+            String label=str(target.getContentDescription());
+            if(label.isEmpty())label=str(target.getText());
+            if(label.isEmpty()){
+                for(AccessibilityNodeInfo row:page.contactRows){
+                    if(target.equals(clickable(row))){label=str(row.getText());break;}
+                }
+            }
+            if(label.isEmpty())label=id(target).replace('_',' ');
+            String value=str(target.getText()),idText=id(target).replace('_',' ');
+            String all=label+(label.equals(value)?"":" "+value)+(label.equals(idText)?"":" "+idText);
+            if(!Navigation.pointerSafe(all)||target.equals(page.send)||target.isCheckable()
+                    ||!screen.app.equals(packageNow()))return "Esse controle exige ação direta.";
+            guard();
+            if(overlay!=null)overlay.show("Tocando",bounds(target));
+            if(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))return "Toque aceito.";
+            if(!target.refresh()||!usable(target)||!bounds(target).contains(x,y)||!screen.app.equals(packageNow()))
+                return "O controle mudou. Parei.";
+            guard();
+            return tapAt(x,y)?"Toque aceito.":"O controle não aceitou o toque.";
+        }
         @Override public String local(VoiceOrder o,Screen s){
             guard();
+            if(o.op==Op.POINTER)return movePointer(o,s);
+            if(o.op==Op.CLOSE_APP){
+                if(s.app.isEmpty()||(!o.app.isEmpty()&&!o.app.equals(s.app)))return "Esse aplicativo não está na tela.";
+                if(!performGlobalAction(GLOBAL_ACTION_HOME))return "Não consegui voltar ao início.";
+                dropPointer();
+                return "Pedi a tela inicial.";
+            }
             if(o.op==Op.LAUNCH)return openNamed(o.text);
             if(o.op==Op.INTERNET)return internet(o.text);
             if(o.op==Op.HOME)return performGlobalAction(GLOBAL_ACTION_HOME)?"Acionei a tela inicial.":"Não consegui voltar ao início.";
@@ -827,19 +1002,22 @@ public final class ClariceWatchService extends AccessibilityService {
             guard();
             return clickSmart(row,"Abrindo conversa")?1:0;
         }
-        @Override public int openContact(Screen s,String name){
-            if(!chat(s.app)||!s.search||!key(name).equals(key(s.query)))return 0;
+        @Override public boolean searchDirectory(){return true;}
+        @Override public boolean selectContact(Screen s,int index,String name){
+            if(!chat(s.app)||!s.search||s.composer||!contactMatch(name,s.query))return false;
             Page p=check(s);
-            List<AccessibilityNodeInfo> matches=new ArrayList<>();
-            List<AccessibilityNodeInfo> candidates=p.names.isEmpty()?p.possibleNames:p.names;
-            for(AccessibilityNodeInfo n:candidates){
-                if(!sameContact(str(n.getText()),name))continue;
-                AccessibilityNodeInfo row=clickable(n);
-                if(row!=null&&!matches.contains(row))matches.add(row);
-            }
+            if(!p.screen.contacts.equals(s.contacts)||index<0||index>=p.contactRows.size())return false;
+            AccessibilityNodeInfo node=p.contactRows.get(index);
+            if(!node.refresh()||!usable(node)||node.getWindowId()!=s.window||!name.equals(str(node.getText())))return false;
+            AccessibilityNodeInfo row=clickable(node);
+            if(row==null||!s.app.equals(packageNow()))return false;
             guard();
-            if(matches.size()>1)return -1;
-            return matches.size()==1&&clickSmart(matches.get(0), "Abrindo conversa "+name)?1:0;
+            return clickSmart(row,"Abrindo conversa");
+        }
+        @Override public int openContact(Screen s,String name){
+            if(!s.search||s.contacts.isEmpty())return 0;
+            if(s.contacts.size()!=1||!sameContact(s.contacts.get(0),name))return -1;
+            return selectContact(s,0,s.contacts.get(0))?1:0;
         }
         @Override public boolean sendChecked(Screen s){
             if(!chat(s.app)||s.title.isEmpty()||s.draft.isEmpty()||s.search||!s.composer||!s.send)return false;

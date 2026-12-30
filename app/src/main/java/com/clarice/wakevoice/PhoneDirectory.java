@@ -16,7 +16,7 @@ import static com.clarice.wakevoice.VoiceOrder.*;
 /** Local-only preferences. Launchable activities come from Android's launcher query. */
 public final class PhoneDirectory {
     public static final String STT_MODE_HYBRID = "hybrid";
-    public static final String STT_MODE_LEGACY = "legacy";
+    public static final String STT_MODE_VOSK = "vosk";
 
     public static Map<String,String> installed(Context c) {
         Map<String,String> result=new TreeMap<>();
@@ -59,19 +59,19 @@ public final class PhoneDirectory {
         return builtIn(pkg)||(selected(c).contains(pkg)&&!Navigation.restrictedApp(pkg,""));
     }
     public static boolean isDirectSendEnabled(Context c){
-        return prefs(c).getBoolean("jarvis_direct_send", true);
+        return prefs(c).getBoolean("jarvis_direct_send", false);
     }
     public static void setDirectSendEnabled(Context c, boolean enabled){
         prefs(c).edit().putBoolean("jarvis_direct_send", enabled).apply();
         ClariceWatchService.cancel();
     }
     public static String getSttMode(Context c){
-        String m = prefs(c).getString("stt_engine_mode", STT_MODE_HYBRID);
-        return STT_MODE_LEGACY.equals(m) ? STT_MODE_LEGACY : STT_MODE_HYBRID;
+        String m = prefs(c).getString("stt_engine_v2", STT_MODE_VOSK);
+        return STT_MODE_VOSK.equals(m) ? STT_MODE_VOSK : STT_MODE_HYBRID;
     }
     public static void setSttMode(Context c, String mode){
-        String norm = STT_MODE_LEGACY.equals(mode) ? STT_MODE_LEGACY : STT_MODE_HYBRID;
-        prefs(c).edit().putString("stt_engine_mode", norm).apply();
+        String norm = STT_MODE_VOSK.equals(mode) ? STT_MODE_VOSK : STT_MODE_HYBRID;
+        prefs(c).edit().putString("stt_engine_v2", norm).apply();
     }
     public static boolean saveFavorite(Context c,String name,String number){
         String id=contactKey(name);

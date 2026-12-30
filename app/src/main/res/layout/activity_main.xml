@@ -32,7 +32,7 @@
         android:id="@+id/tilEndpoint"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:hint="Endpoint Whisper (/audio)"
+        android:hint="Endereço da Clarice para conversa"
         app:layout_constraintTop_toBottomOf="@id/tvStatus"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
@@ -44,7 +44,7 @@
             android:layout_height="wrap_content"
             android:inputType="textUri"
             android:singleLine="true"
-            android:text="http://127.0.0.1:8000/audio"/>
+            android:text="http://127.0.0.1:8000"/>
     </com.google.android.material.textfield.TextInputLayout>
 
     <TextView
@@ -53,7 +53,7 @@
         android:layout_height="wrap_content"
         android:textSize="12sp"
         android:alpha="0.75"
-        android:text="Use 127.0.0.1:8000/audio no mesmo celular ou http://IP_WLAN0:8000/audio na LAN."
+        android:text="Voz local • Kokoro pf_dora e Vosk. Só a conversa usa o servidor."
         app:layout_constraintTop_toBottomOf="@id/tilEndpoint"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"

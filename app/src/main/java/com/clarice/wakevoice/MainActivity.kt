@@ -100,11 +100,11 @@ class MainActivity : AppCompatActivity() {
                     updateUI()
                 }
                 else -> androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Controle local por voz (Jarvis 1.9)")
+                    .setTitle("Controle local por voz (Jarvis 2.0)")
                     .setMessage("Depois de “Oi, Clarice”, a escuta fica ativa por 60 segundos após cada resposta.\n\n" +
                         "A Clarice usa a acessibilidade para observar, clicar, rolar e digitar nos apps autorizados (WhatsApp, Telegram, YouTube e todos os apps habilitados em Testes e apps).\n\n" +
-                        "• Reconhecimento padrão: Híbrido (Android pt-BR local + Whisper local).\n" +
-                        "• Envio direto (1.9) para ordens completas ou modo clássico (1.6) em Testes e apps.\n" +
+                        "• Escuta offline com Vosk em português. A voz é Kokoro pf_dora, pt-BR.\n" +
+                        "• Confira o texto e diga “confirmo o envio”. Você pode escolher o envio direto de ordens completas em Testes e apps.\n" +
                         "• Exclusões, compras e pagamentos nunca são executados automaticamente.\n" +
                         "• Diga “Clarice, para”, “Cancela” ou toque em Parar para interromper imediatamente.")
                     .setPositiveButton("Ativar") { _, _ ->
@@ -230,10 +230,10 @@ class MainActivity : AppCompatActivity() {
                     val appAgentLabel = WakeWordService.getProviderDisplayName(
                         WakeWordService.getSelectedProvider(this)
                     )
-                    val sttModeTag = if (PhoneDirectory.getSttMode(this) == PhoneDirectory.STT_MODE_HYBRID) "Híbrido" else "Atual"
+                    val sttModeTag = if (PhoneDirectory.getSttMode(this) == PhoneDirectory.STT_MODE_HYBRID) "Android + Vosk" else "Vosk"
                     runOnUiThread {
                         binding.tvConnectionStatus.text = if (ok) {
-                            "🟢 Online • $appAgentLabel • Voz: $sttModeTag"
+                            "🟢 Online • $appAgentLabel • Escuta • $sttModeTag  |  Voz • Kokoro"
                         } else {
                             "⚠️ Resposta HTTP ${resp.code} em $healthUrl"
                         }
@@ -242,7 +242,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     MatrixSnapshot.mark(MatrixSnapshot.Event.HEALTH_OFFLINE)
-                    binding.tvConnectionStatus.text = "❌ Sem conexão em $healthUrl (${e.message ?: "offline"})"
+                    binding.tvConnectionStatus.text = "Conversa offline. A escuta e o controle continuam locais • $healthUrl (${e.message ?: "offline"})"
                 }
             }
         }.start()

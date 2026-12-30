@@ -44,13 +44,13 @@ class ControlPanel(private val host: MainActivity) {
     private val report = MatrixReport(host)
 
     fun show() {
-        val sttLabel = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) "Híbrido (Android + Whisper)" else "Atual (Gateway)"
-        val sendLabel = if (PhoneDirectory.isDirectSendEnabled(host)) "Direto (Jarvis 1.9)" else "Confirmação (1.6)"
+        val sttLabel = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) "Android offline + Vosk" else "Vosk offline"
+        val sendLabel = if (PhoneDirectory.isDirectSendEnabled(host)) "Direto (Jarvis 2.0)" else "Confirmar antes de enviar"
         val options = arrayOf(
             "Testar na tela",
             "Interpretar uma frase",
             "Outros apps",
-            "Motor de voz: $sttLabel",
+            "Escuta • $sttLabel  |  Voz • Kokoro pf_dora",
             "Envio de mensagens: $sendLabel",
             "Vocabulário pessoal",
             "Vincular contato do WhatsApp",
@@ -60,7 +60,7 @@ class ControlPanel(private val host: MainActivity) {
             "Enviar relatório para a MATRIX",
             "Como comandar"
         )
-        AlertDialog.Builder(host).setTitle("Testes e apps • 1.9")
+        AlertDialog.Builder(host).setTitle("Testes e apps • 2.0")
             .setItems(options) { _, i -> when (i) {
                 0 -> testScreen()
                 1 -> parseExample()
@@ -78,12 +78,14 @@ class ControlPanel(private val host: MainActivity) {
                 8 -> voiceLab()
                 9 -> instrumentationDialog()
                 10 -> report.preview()
-                else -> AlertDialog.Builder(host).setTitle("Comandos de voz (Jarvis 1.9)")
+                else -> AlertDialog.Builder(host).setTitle("Comandos de voz (Jarvis 2.0)")
                     .setMessage("Diga “Oi Clarice”. Quando aparecer o indicador verde FALE, diga a próxima ordem. Diga “Clarice, para” para cancelar.\n\n" +
                        "• Abrir apps: “Abre o zap pra mim”, “Abra o YouTube e clique na lupa”, “Volte para o aplicativo anterior”.\n\n" +
                        "• YouTube: “Clica na lupa de pesquisa”, “Digite Aurora Boreal”, “Pesquise”, “Coloca a música Sol”, “Abra o segundo vídeo”, “Dá play”, “Pausa”, “Próximo vídeo”, “Desce a tela”.\n\n" +
+                       "• Diga “mostra o mouse”, “desce”, “vai pra esquerda”, “direita um pouco”, “clica aqui” e “esconde o mouse”. Use “rola a tela” para rolar com o ponteiro ativo.\n\n" +
+                       "• Diga “manda mensagem pra Nina”. Se houver opções, diga “a segunda”. Confira o nome antes de ditar. Diga “fechar aplicativo” para voltar ao início.\n\n" +
                        "• WhatsApp e Telegram:\n" +
-                       "  - Envio direto (1.9): “Envie um oi para Ana Silva”. Confira o modo em Testes e apps se preferir pedir “confirmo o envio” (modo 1.6).\n" +
+                       "  - Envio direto (2.0): “Envie um oi para Ana Silva”. O envio direto depende do modo escolhido. Na revisão, diga “confirmo o envio”.\n" +
                        "  - Só digitar / rascunho: “Digite boa tarde, mas não envie”, “Digite no WhatsApp boa tarde sem enviar”, “Deixe como rascunho”.\n\n" +
                        "• Outros apps e internet: “Abra o navegador e pesquise o clima de amanhã”, “O que aparece na minha tela?”, “Mostre os botões”, “Toque em ...”.\n\n" +
                        "• Proteção: Exclusões e compras nunca são executadas sozinhas. Diga “Clarice, para”, “Cancela” ou “Deixa pra lá” a qualquer momento.")
@@ -92,11 +94,11 @@ class ControlPanel(private val host: MainActivity) {
     }
 
     private fun toggleSttMode() {
-        val modes = arrayOf("Híbrido (Android pt-BR + Whisper Local)", "Atual (Gateway /audio)")
+        val modes = arrayOf("Android pt-BR offline com Vosk de reserva", "Vosk em português offline")
         val cur = if (PhoneDirectory.getSttMode(host) == PhoneDirectory.STT_MODE_HYBRID) 0 else 1
         AlertDialog.Builder(host).setTitle("Seletor do motor de reconhecimento")
             .setSingleChoiceItems(modes, cur) { dlg, which ->
-                val next = if (which == 0) PhoneDirectory.STT_MODE_HYBRID else PhoneDirectory.STT_MODE_LEGACY
+                val next = if (which == 0) PhoneDirectory.STT_MODE_HYBRID else PhoneDirectory.STT_MODE_VOSK
                 PhoneDirectory.setSttMode(host, next)
                 tell("Motor alterado para: ${modes[which]}")
                 dlg.dismiss()
@@ -105,7 +107,7 @@ class ControlPanel(private val host: MainActivity) {
     }
 
     private fun toggleSendMode() {
-        val modes = arrayOf("Jarvis Direto (1.9 • envia ordem completa inequívoca)", "Clássico (1.6 • sempre pede 'confirmo o envio')")
+        val modes = arrayOf("Jarvis Direto (2.0 • envia ordem completa inequívoca)", "Revisar (sempre pede 'confirmo o envio')")
         val cur = if (PhoneDirectory.isDirectSendEnabled(host)) 0 else 1
         AlertDialog.Builder(host).setTitle("Modo de envio de mensagens")
             .setSingleChoiceItems(modes, cur) { dlg, which ->
@@ -215,6 +217,26 @@ class ControlPanel(private val host: MainActivity) {
         val heard = field("Como o nome foi ouvido")
         val correct = field("Nome correto, igual ao da conversa")
         box.addView(note("Só corrige este nome inteiro, isolado ou como destinatário. Não altera o texto da mensagem."))
+        val activation = PhoneDirectory.prefs(host)
+        box.addView(Button(host).apply {
+            text = "Usar a saudação ouvida como ‘Oi, Clarice’"
+            isAllCaps = false
+            setOnClickListener {
+                val key = VoiceOrder.labelKey(heard.text.toString())
+                if (!key.matches(Regex("(oi|ola|ei|o|hoje) [a-z]{2,15}( [a-z]{2,10})?")) ||
+                    VoiceOrder.parse(key) != null) {
+                    tell("Teste dizendo Oi Clarice e confira a saudação ouvida.")
+                } else {
+                    activation.edit().putString("wake_alias_v2", key).apply()
+                    tell("Saudação local salva. Ela só ativa a escuta.")
+                }
+            }
+        })
+        box.addView(Button(host).apply {
+            text = "Remover saudação alternativa"
+            isAllCaps = false
+            setOnClickListener { activation.edit().remove("wake_alias_v2").apply(); tell("Saudação alternativa removida.") }
+        })
         val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         fun refresh() {
             list.removeAllViews()
@@ -261,7 +283,7 @@ class ControlPanel(private val host: MainActivity) {
                     val fixed = SpeechNames.resolve(prefs.all, raw)
                     preview.text = when {
                         ms < 0 -> "Fala longa demais. Tente uma frase mais curta."
-                        raw.isBlank() -> "Sem transcrição. Confira a conexão local e repita."
+                        raw.isBlank() -> "Sem transcrição. Fale novamente perto do microfone."
                         else -> "Ouvi “$raw” • $ms ms" + if (fixed == raw) "" else "\nNome corrigido para “$fixed”"
                     }
                     if (raw.isNotBlank() && raw.length <= 90 && heard.text.isBlank() && correct.text.isBlank())

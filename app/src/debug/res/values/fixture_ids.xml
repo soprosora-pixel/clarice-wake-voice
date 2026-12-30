@@ -2,4 +2,6 @@
     <item type="id" name="conversation_contact_name"/>
     <item type="id" name="entry"/>
     <item type="id" name="send"/>
+    <item type="id" name="conversations_row_contact_name"/>
+    <item type="id" name="search_src_text"/>
 </resources>

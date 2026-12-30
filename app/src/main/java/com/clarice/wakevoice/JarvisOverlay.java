@@ -24,6 +24,9 @@ final class JarvisOverlay {
     private final Handler main = new Handler(Looper.getMainLooper());
     private OverlayView view;
     private boolean attached;
+    private volatile long displayed=-1L;
+    private static long pointKey(int x,int y){return ((long)x<<32)|(y&0xffffffffL);}
+    boolean at(int x,int y){return displayed==pointKey(x,y);}
 
     private static final class OverlayView extends View {
         private final Paint pillBg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -33,6 +36,9 @@ final class JarvisOverlay {
         private final Paint boxFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint cursorDot = new Paint(Paint.ANTI_ALIAS_FLAG);
         private String status = "";
+        int px=-1,py=-1;
+        final Paint cross=new Paint(Paint.ANTI_ALIAS_FLAG);
+        java.util.List<Rect> choices=java.util.Collections.emptyList();
         private Rect targetRect = null;
 
         OverlayView(Context c) {
@@ -72,6 +78,32 @@ final class JarvisOverlay {
                 canvas.drawRoundRect(r, 10f * d, 10f * d, boxStroke);
                 canvas.drawCircle(r.centerX(), r.centerY(), 7f * d, cursorDot);
             }
+            int[] offset=new int[2];
+            getLocationOnScreen(offset);
+            for(int i=0;i<choices.size();i++){
+                Rect row=choices.get(i);
+                int cx=Math.max((int)(16*d), row.left-offset[0]-(int)(18*d));
+                int cy=row.centerY()-offset[1];
+                String number=Integer.toString(i+1);
+                canvas.drawCircle(cx,cy,13*d,pillBg);
+                canvas.drawCircle(cx,cy,13*d,boxStroke);
+                canvas.drawText(number,cx-pillText.measureText(number)/2,cy-(pillText.ascent()+pillText.descent())/2,pillText);
+            }
+            float x=px-offset[0],y=py-offset[1];
+            if(px>=0 && py>=0){
+                cross.setStyle(Paint.Style.STROKE);
+                for(int layer=0;layer<2;layer++){
+                    cross.setColor(layer==0?Color.rgb(8,24,44):Color.rgb(64,242,247));
+                    cross.setStrokeWidth((layer==0?4f:2f)*d);
+                    canvas.drawCircle(x,y,12*d,cross);
+                    canvas.drawLine(x-20*d,y,x-5*d,y,cross);
+                    canvas.drawLine(x+5*d,y,x+20*d,y,cross);
+                    canvas.drawLine(x,y-20*d,x,y-5*d,cross);
+                    canvas.drawLine(x,y+5*d,x,y+20*d,cross);
+                }
+                cross.setStyle(Paint.Style.FILL);cross.setColor(Color.WHITE);
+                canvas.drawCircle(x,y,2*d,cross);
+            }
             if (!status.isEmpty()) {
                 boolean ready="FALE".equals(status);
                 pillBg.setColor(ready?Color.rgb(2,80,56):Color.argb(228,16,24,38));
@@ -82,7 +114,7 @@ final class JarvisOverlay {
                 float padV = 9f * d;
                 float w = Math.min(getWidth() - 24f * d, textW + padH * 2f);
                 float left = (getWidth() - w) / 2f;
-                float top = 76f * d;
+                float top = px>=0 && y<115*d ? getHeight()*.52f : 38*d;
                 float bottom = top + pillText.getTextSize() + padV * 2f;
                 RectF pill = new RectF(left, top, left + w, bottom);
                 canvas.drawRoundRect(pill, 20f * d, 20f * d, pillBg);
@@ -131,9 +163,37 @@ final class JarvisOverlay {
         });
     }
 
+    void choices(java.util.List<Rect> labels){
+        main.post(()->{
+            if(!labels.isEmpty())ensureAttached();
+            if(view==null)return;
+            view.choices=labels;
+            view.invalidate();
+            if(!labels.isEmpty())main.postDelayed(()->{
+                if(view!=null&&view.choices==labels){
+                    view.choices=java.util.Collections.emptyList();
+                    view.invalidate();
+                }
+            },30000);
+        });
+    }
+
+    void position(int x,int y){
+        main.post(()->{
+            if(x>=0)ensureAttached();
+            if(view==null)return;
+            view.px=x;view.py=y;
+            displayed=x<0?-1L:pointKey(x,y);
+            if(x>=0)view.setVisibility(View.VISIBLE);
+            view.invalidate();
+        });
+    }
     void hide() {
         main.post(() -> {
             if (view != null) {
+                view.choices=java.util.Collections.emptyList();
+                displayed=-1L;
+                view.px=view.py=-1;
                 view.update("", null);
                 view.setVisibility(View.GONE);
             }
@@ -145,6 +205,7 @@ final class JarvisOverlay {
             if (attached && view != null && wm != null) {
                 try { wm.removeViewImmediate(view); } catch (Exception ignored) {}
             }
+            displayed=-1L;
             attached = false;
             view = null;
         });

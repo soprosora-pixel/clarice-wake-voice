@@ -12,8 +12,8 @@ android {
         minSdk = 24
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "2.0"
     }
 
     buildFeatures {
@@ -24,6 +24,17 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        }
+        debug {
+            ndk { abiFilters += listOf("x86_64") }
+        }
+    }
+    androidResources { noCompress += "zip" }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += "**/libc++_shared.so"
         }
     }
     compileOptions {
@@ -36,6 +47,9 @@ android {
 }
 
 dependencies {
+    implementation(files("libs/sherpa-onnx.aar"))
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
     androidTestImplementation("androidx.test:runner:1.5.2")
     androidTestImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.12.0")

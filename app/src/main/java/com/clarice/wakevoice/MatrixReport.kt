@@ -17,7 +17,7 @@ import java.util.UUID
 
 /** Never export transcripts, arbitrary strings, server responses, device IDs or UI text. */
 object MatrixSnapshot {
-    enum class Event { START, HEALTH_OK, HEALTH_OFFLINE, HEALTH_HTTP, AUDIO_HTTP, AUDIO_UNAVAILABLE,
+    enum class Event { START, HEALTH_OK, HEALTH_OFFLINE, HEALTH_HTTP, VOSK_READY, VOSK_FAILED, DORA_READY, DORA_FAILED,
         EMPTY_STT, NATIVE_NO_RESULT, OVERLAP, STALE, WINDOW_CHANGED, UNVERIFIED_LAUNCH, CHAT_UNAVAILABLE, SUPERSEDED, MIC_RECOVERY, MIC_BLOCKED,
         TEST_TOUCH_OK, TEST_TOUCH_FAILED, TEST_TYPE_OK, TEST_TYPE_FAILED, TEST_SCROLL_OK, TEST_SCROLL_FAILED }
     private val events = java.util.ArrayDeque<String>()
@@ -29,9 +29,8 @@ object MatrixSnapshot {
     @Synchronized private fun history() = events.joinToString("\n")
     @JvmStatic fun codes(engine: String, op: String, pkg: String, result: String): String {
         val source = when (engine) {
-            "android_ondevice", "android_ondevice_mic" -> "Android"
-            "whisper_local" -> "gateway_local_solicitado"
-            "gateway_legacy" -> "gateway"
+            "android_ondevice", "android_ondevice_mic", "android_ondevice_pipe" -> "Android"
+            "vosk_pt" -> "Vosk"
             else -> "outro"
         }
         val intent = when {
@@ -51,6 +50,15 @@ object MatrixSnapshot {
             intent == "WAKE" -> "ATIVACAO"
             intent == "OPEN" && result.endsWith(" aberto.") -> "JANELA_CONFIRMADA"
             intent == "READ" && result.startsWith("No ") -> "TELA_LIDA"
+            result.startsWith("Os resultados mudaram") -> "LISTA_MUDOU"
+            result.startsWith("A seleção expirou") -> "OPCAO_VENCIDA"
+            result.startsWith("Encontrei ") && result.contains(" opções") -> "ESCOLHA_CONTATO"
+            result.startsWith("Não identifiquei um contato") -> "CONTATO_AUSENTE"
+            result.startsWith("Mantive o aplicativo") -> "APP_FIXADO"
+            result.startsWith("Não confirmei o nome") -> "TITULO_DIVERGENTE"
+            result.startsWith("Ponteiro posicionado") -> "PONTEIRO_OK"
+            result.startsWith("Ponteiro oculto") -> "PONTEIRO_OCULTO"
+            result.startsWith("Toque aceito") -> "TOQUE_OK"
             result.startsWith("Campo selecionado") -> "CAMPO_SELECIONADO"
             result.startsWith("Conversa aberta") -> "CONVERSA_ABERTA"
             result.startsWith("Já existe um rascunho") -> "RASCUNHO_PRESERVADO"
@@ -76,7 +84,7 @@ object MatrixSnapshot {
     }
 
     @JvmStatic fun render(c: Context): String = buildString {
-        appendLine("CLARICE WAKE VOICE 1.9 • DIAGNÓSTICO")
+        appendLine("CLARICE WAKE VOICE 2.0 • DIAGNÓSTICO")
         appendLine(SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.ROOT).format(Date()))
         appendLine("Android API ${Build.VERSION.SDK_INT}")
         appendLine("controle=${ClariceWatchService.optedIn(c)} acessibilidade=${ClariceWatchService.isAccessibilityEnabled(c)} conectado=${ClariceWatchService.instance != null}")
@@ -128,7 +136,7 @@ class MatrixReport(private val host: MainActivity) {
     }
     fun preview() {
         val time = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
-        val name = "CLARICE-WAKE-1.9-ERRO-$time-${UUID.randomUUID().toString().take(6)}.txt"
+        val name = "CLARICE-WAKE-2.0-ERRO-$time-${UUID.randomUUID().toString().take(6)}.txt"
         val data = MatrixSnapshot.render(host)
         AlertDialog.Builder(host).setTitle("Enviar relatório para a MATRIX")
             .setMessage("No Google Drive, escolha MATRIX → Pasta 04 e toque em Salvar. Acompanhe a sincronização pelo Drive.\n\n" +
